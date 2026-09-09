@@ -1,10 +1,12 @@
 const { program } = require("commander");
+const { version } = require("../package.json");
 
 function setupCLI() {
   program
     .name("termirror")
     .description("Minimal collaborative terminal sharing — share your terminal session with a URL")
-    .version("1.0.0")
+    // Read from package.json so `termirror --version` cannot drift from what was published.
+    .version(version)
     .option("-t, --tail", "mirror terminal output locally in addition to broadcasting")
     .option("-r, --read-only", "viewers can watch but not type, resize, or stop the session")
     .option("--debug", "enable verbose debug logs (socket events, resize, raw data info)")

@@ -1,5 +1,6 @@
 const os = require("os");
 const ansiEscapes = require("ansi-escapes");
+const { version } = require("../package.json");
 const state = require("./state");
 const config = require("./config");
 
@@ -92,7 +93,7 @@ function renderHeader(options) {
   saveCursor();
 
   const headerLines = [
-    `${c.bold}${c.white}termirror${c.reset} ${c.gray}v1.0${c.reset}${(options && options.readOnly) ? `  ${c.yellow}[read-only]${c.reset}` : `  ${c.gray}[interactive]${c.reset}`}${(options && options.debug) ? `  ${c.blue}[debug]${c.reset}` : ""}`,
+    `${c.bold}${c.white}termirror${c.reset} ${c.gray}v${version}${c.reset}${(options && options.readOnly) ? `  ${c.yellow}[read-only]${c.reset}` : `  ${c.gray}[interactive]${c.reset}`}${(options && options.debug) ? `  ${c.blue}[debug]${c.reset}` : ""}`,
     `${c.gray}access key:${c.reset} ${c.yellow}${config.sessionKey}${c.reset}  ${c.gray}share the full link below — the code alone will not get anyone in${c.reset}`,
     `${status}  ${c.cyan}${config.sessionId}${c.reset}  ${c.gray}${state.viewers} viewer(s)${c.reset}  ${c.gray}${uptime()}${c.reset}`,
     `${c.gray}${config.shell}${c.reset}  ${c.gray}${os.hostname()}${c.reset}`,
