@@ -36,7 +36,11 @@ function main() {
     config.RELAY_URL = options.relay;
   }
 
-  terminal.initialRender();
+  // Resolved after the relay is known, so the printed viewer link follows the relay
+  // the agent actually connects to rather than the hosted default.
+  config.frontendUrl = config.resolveFrontendUrl(config.RELAY_URL, options.frontend);
+
+  terminal.initialRender(options);
   socket.connect(options);
 
   setInterval(() => {

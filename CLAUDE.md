@@ -11,18 +11,35 @@ Termirror (terminal-share) is a minimal collaborative terminal sharing applicati
 - **Frontend (`/server/client`)** — Next.js 16 App Router (React 19, Tailwind v4, shadcn/ui). Two routes: `/` (landing + 6-digit join form) and `/session/[code]` (xterm terminal + AI sidebar).
 
 ### Relay protocol
-All state lives in the agent process; the backend only routes by Socket.io room (the room name *is* the 6-digit code).
+Terminal state lives in the agent; the relay routes by Socket.io room (the room name *is* the 6-digit code) and holds only bounded scrollback, chat, and presence per session.
+
+**Authorization model:** the 6-digit code is just a room name — small enough to enumerate — so the agent also generates a 12-character **access key** (`config.sessionKey`) and registers it with the relay. A viewer must present that key to join, and afterwards *room membership is the authorization check*: `terminal-input`, `resize`, `cursor`, `chat-message`, `nickname-change`, and `stop-session` are all dropped unless `socket.sessionId` matches, so knowing a code is not enough to type into a session. Sessions registered without a key (agents older than this change) stay open to anyone with the code, exactly as before.
+
+**Read-only sessions:** `termirror --read-only` registers the session with `readOnly: true`, and the relay then drops `terminal-input`, `resize`, and `stop-session` from every non-agent socket (`isWriteBlocked`). Chat, cursors, and scrollback still flow, because none of those write to the host's shell. The flag is enforced server-side on purpose — the client also disables the AI Execute/Paste buttons, hides Stop Session, and sets xterm's `disableStdin`, but hiding UI alone would leave the events reachable from a devtools console.
 
 | Event | Direction | Notes |
 | --- | --- | --- |
-| `register-session` | agent → server | Payload is the bare code; rejected unless it matches `/^\d{6}$/`. Marks the socket `role: "agent"`. |
-| `join-session` | viewer → server | Server replies `session-joined` with `{ status: "success" \| "error" }`; an unknown code triggers the Invalid Session overlay on the client. |
-| `user-connected` / `viewer-disconnected` / `viewer-count` | server → room | `user-connected` is emitted *before* the viewer counter is incremented, so the agent renders `count + 1`. |
-| `terminal-data` | agent → server | Re-emitted to the room as `terminal-output` (raw PTY bytes). |
+| `register-session` | agent → server | `{ sessionId, token, readOnly }` (a bare string is still accepted). Rejected unless the code matches `/^\d{6}$/`. Re-registering a live code requires the matching key, and the reconnecting agent keeps its viewers and scrollback; a mismatch gets `register-rejected`. Replies `session-registered`. |
+| `join-session` | viewer → server | `{ sessionId, token, identity }`. Replies `session-joined` with `{ status, reason, readOnly }` — `not_found` shows the Invalid Session overlay, `key_required` shows the access-key prompt. |
+| `terminal-history` | server → joining viewer | Up to 64 KB of buffered output, replayed once on join. The client calls `term.reset()` first so a re-join repaints rather than appends. |
+| `user-connected` / `viewer-disconnected` / `viewer-count` | server → room | `user-connected` now carries the count *after* the increment (the agent's old `count + 1` compensation is gone). |
+| `terminal-data` | agent → server | Buffered into the session's scrollback, then re-emitted to the room as `terminal-output`. Only the registered agent socket may send it. |
 | `terminal-input` | viewer → server → agent | `{ sessionId, data }` in; the agent receives just `data`. |
 | `resize` | either direction | `{ sessionId, cols, rows }`. |
 | `stop-session` | viewer → server | Server emits `force-stop` to the agent socket only. |
 | `agent-disconnected` / socket `disconnect` | agent → server | Deletes the session and emits `session-ended` to viewers. |
+
+### Presence, cursors, and chat
+Collaboration state is per session and dies with it — nothing is persisted server-side.
+
+- **Identity** (`lib/identity.ts`) is per browser: a random `adjective-noun` nickname plus a color from a fixed legible palette, persisted in `localStorage["termirror-identity"]` so a returning viewer keeps the name others know them by. Every storage access is try/catch-guarded (private windows throw).
+- **The relay assigns participant ids from `socket.id`**, never from the client payload, so nobody can claim another viewer's identity. Nicknames and chat text are sanitized server-side (control characters stripped, length capped) because they render in every other viewer's browser.
+- `presence-state` (to the joiner, with `you`), `presence-join`, `presence-leave`, `presence-update` (rename) keep the participant list in sync.
+- `cursor` → `cursor-move` streams pointer positions as **fractions of the terminal box (0..1)**, not pixels, so a cursor lands in the same place on a differently-sized window. Emitted at most every 40 ms client-side and sent `volatile` server-side, so a dropped frame is simply replaced by the next one.
+- `chat-message` is echoed back to the sender too, so everyone renders the same server-stamped copy; `chat-history` replays the last 100 messages on join.
+- `hooks/use-session-presence.tsx` is the single provider for all of this, mounted in `session-shell.tsx` above both the terminal (`cursor-layer.tsx`) and the sidebar (`session-chat.tsx`).
+
+The AI sidebar (which now also hosts chat) is mounted only while the session status is `"connected"` — `session-shell.tsx` owns that status because the overlays inside `TerminalView` cover only the terminal column, and a sidebar offering to run commands against a session that does not exist is worse than no sidebar.
 
 Behaviors that are easy to miss and that shape most debugging:
 - **The PTY is not spawned until the first viewer joins** — `socket.js` calls `pty.spawnShell()` from its `user-connected` handler. An agent with no viewers has no shell and produces no output.
@@ -42,7 +59,7 @@ Behaviors that are easy to miss and that shape most debugging:
 Agent (`/agent`):
 - `npm start` — run against the default relay
 - `npm run dev` — `--debug --tail` (verbose socket logging plus a local mirror of PTY output)
-- Flags: `--relay <url>` overrides the relay, `--tail` mirrors output locally, `--debug` logs every socket event.
+- Flags: `--relay <url>` overrides the relay, `--frontend <url>` overrides the printed viewer URL, `-r, --read-only` shares a watch-only session, `--tail` mirrors output locally, `--debug` logs every socket event.
 
 Backend (`/server/backend`): `npm start` (port 3001, or `PORT`).
 
@@ -54,10 +71,11 @@ None of the three packages has a test framework — do not invent test commands;
 1. `cd server/backend && npm start`
 2. `cd server/client && npm run dev`, with `NEXT_PUBLIC_SOCKET_URL=http://localhost:3001` in `.env.local`
 3. `cd agent && node agent.js --relay http://localhost:3001` (or set `SITE_URL`)
-4. The agent prints a **hardcoded production** viewer URL (`config.frontendUrl`), so for local work open `http://localhost:3000/session/<code>` yourself using the printed 6-digit code.
+4. Open the "Live at" URL the agent prints — it now follows the relay (`config.resolveFrontendUrl`): a relay on this machine resolves to `http://localhost:3000`, any other custom relay to that relay's own origin, and only an unchanged relay keeps the hosted default. `--frontend <url>` / `FRONTEND_URL` overrides it outright, which is what a split deployment (frontend and backend on different domains) needs. The landing-page join box also accepts `123456#key` or a pasted full link.
 
 ### Environment
-- Agent: `SITE_URL` (relay URL, overridden by `--relay`; defaults to the hosted Render backend) and `SHELL` (ignored on Windows, which always spawns `powershell.exe`). `.env` is loaded from the process CWD.
+- Agent: `SITE_URL` (relay URL, overridden by `--relay`; defaults to the hosted Render backend), `FRONTEND_URL` (viewer URL, overridden by `--frontend`; otherwise derived from the relay), and `SHELL` (ignored on Windows, which always spawns `powershell.exe`). `.env` is loaded from the process CWD.
+- Backend: `ADMIN_TOKEN` gates `GET /sessions`, which lists live session codes. Without it that route 404s — leave it unset unless you need the listing, and send it as `x-admin-token`.
 - Client: `NEXT_PUBLIC_SOCKET_URL` (defaults to `http://localhost:3001`). AI keys are supplied by the user at runtime and never read from env.
 - The client socket is a module-level singleton in `lib/socket.ts` with `autoConnect: false` and `transports: ["websocket"]` only — there is no polling fallback, so a host that cannot upgrade to WebSocket fails outright.
 

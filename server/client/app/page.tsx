@@ -23,8 +23,14 @@ export default function Page() {
   }
 
   function joinSession() {
-    if (sessionCode.length !== 6) return
-    router.push(`/session/${sessionCode}`)
+    // Accepts a bare code, "123456#key", or the whole link the host copied out of
+    // their terminal — the key travels in the fragment either way.
+    const raw = sessionCode.trim()
+    const [codePart, keyPart] = raw.split("#")
+    const code = codePart.replace(/.*\/session\//, "")
+
+    if (!/^\d{6}$/.test(code)) return
+    router.push(keyPart ? `/session/${code}#${encodeURIComponent(keyPart)}` : `/session/${code}`)
   }
 
   return (
@@ -99,7 +105,7 @@ export default function Page() {
                 value={sessionCode}
                 onChange={(e) => setSessionCode(e.target.value)}
                 placeholder="ENTER 6-DIGIT CODE"
-                maxLength={6}
+                maxLength={80}
                 className="h-14 rounded-none border-r-0 bg-background/50 text-center text-lg tracking-[0.35em] backdrop-blur-sm focus-visible:ring-0"
               />
               <Button

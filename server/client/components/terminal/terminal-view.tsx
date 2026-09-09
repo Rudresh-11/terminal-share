@@ -2,16 +2,34 @@
 
 import { useEffect, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
+import { Eye } from "lucide-react"
 import { toast } from "sonner"
 import { socket } from "@/lib/socket"
 import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
 import { SidebarTrigger } from "../ui/sidebar"
+import CursorLayer from "./cursor-layer"
+import { useSessionPresence } from "@/hooks/use-session-presence"
 
-export type SessionStatus = "connecting" | "connected" | "invalid"
+export type SessionStatus = "connecting" | "connected" | "invalid" | "key-required"
+
+type SessionJoinedPayload = {
+  status: string
+  reason?: string
+  message?: string
+  readOnly?: boolean
+}
 
 type Props = {
   sessionCode: string
   onStatusChange?: (status: SessionStatus) => void
+}
+
+// The host's link carries the access key in the fragment (…/session/123456#key) so it
+// never reaches the Next.js server in a request line or ends up in its access logs.
+function keyFromLocation() {
+  if (typeof window === "undefined") return ""
+  return decodeURIComponent(window.location.hash.replace(/^#/, ""))
 }
 
 export default function TerminalView({ sessionCode, onStatusChange }: Props) {
@@ -20,6 +38,16 @@ export default function TerminalView({ sessionCode, onStatusChange }: Props) {
   const termRef = useRef<any>(null)
   const [viewerCount, setViewerCount] = useState(0)
   const [status, setStatus] = useState<SessionStatus>("connecting")
+  const [accessKey, setAccessKey] = useState(keyFromLocation)
+  const [keyInput, setKeyInput] = useState("")
+  const { identity, readOnly } = useSessionPresence()
+
+  // Held in a ref so renaming yourself mid-session does not re-run the effect below
+  // and tear down the terminal — the relay is told about renames over its own event.
+  const identityRef = useRef(identity)
+  useEffect(() => {
+    identityRef.current = identity
+  }, [identity])
 
   // Report status upward without pulling the callback into the socket effect below —
   // an inline callback there would tear down and re-create the terminal on every render.
@@ -56,33 +84,67 @@ export default function TerminalView({ sessionCode, onStatusChange }: Props) {
       termRef.current = term
 
       socket.connect()
-      socket.emit("join-session", sessionCode)
 
-      socket.on("session-joined", ({ status, message }) => {
-        if (status === "success") {
-          setStatus("connected")
-          toast.success("Connected to terminal session")
-        } else {
+      // Named so cleanup can remove exactly these listeners. socket.off(event) with no
+      // handler would also unhook the presence provider, which listens to some of the
+      // same events on this shared socket.
+      const handlers = {
+        "session-joined": ({ status, reason, message, readOnly: locked }: SessionJoinedPayload) => {
+          if (status === "success") {
+            setStatus("connected")
+            // xterm swallows keystrokes itself when stdin is disabled, so a read-only
+            // viewer cannot even locally echo into a terminal they may not write to.
+            term.options.disableStdin = Boolean(locked)
+            toast.success(locked ? "Connected — this session is read-only" : "Connected to terminal session")
+          } else if (reason === "key_required") {
+            setStatus("key-required")
+          } else {
+            setStatus("invalid")
+            toast.error(message || "Invalid or expired session")
+          }
+        },
+        // Scrollback the relay buffered before this viewer arrived. Reset first so a
+        // re-join (a reconnect, or React's double-mount in dev) repaints the buffer
+        // instead of appending a second copy of it.
+        "terminal-history": (data: string) => {
+          term.reset()
+          term.write(data)
+        },
+        "terminal-output": (data: string) => term.write(data),
+        "viewer-count": (count: number) => setViewerCount(count),
+        "user-connected": ({ viewers }: { viewers: number }) => toast.info(`New viewer joined (${viewers} viewers)`),
+        "viewer-disconnected": ({ viewers }: { viewers: number }) =>
+          toast.info(`Viewer disconnected (${viewers} viewers left)`),
+        "session-ended": () => {
+          toast.error("Host disconnected")
+          // Drop back out of "connected" so the AI sidebar unmounts — there is no
+          // longer an agent on the other end to receive its commands.
           setStatus("invalid")
-          toast.error(message || "Invalid or expired session")
-        }
+          setTimeout(() => router.push("/"), 1500)
+        },
+        connect_error: () => toast.error("Unable to connect to relay server"),
+      }
+
+      Object.entries(handlers).forEach(([event, handler]) => socket.on(event, handler))
+
+      // Joined only after the listeners exist, so the reply and the replayed
+      // scrollback that follows it cannot arrive before anything is listening.
+      socket.emit("join-session", {
+        sessionId: sessionCode,
+        token: accessKey,
+        identity: identityRef.current,
       })
 
-      socket.on("terminal-output", (data) => term.write(data))
-      socket.on("viewer-count", (count) => setViewerCount(count))
-      socket.on("user-connected", ({ viewers }) => toast.info(`New viewer joined (${viewers} viewers)`))
-      socket.on("viewer-disconnected", ({ viewers }) => toast.info(`Viewer disconnected (${viewers} viewers left)`))
-      socket.on("session-ended", () => {
-        toast.error("Host disconnected")
-        // Drop back out of "connected" so the AI sidebar unmounts — there is no
-        // longer an agent on the other end to receive its commands.
-        setStatus("invalid")
-        setTimeout(() => router.push("/"), 1500)
+      // The relay drops writes from a read-only session anyway; this just avoids
+      // sending events that will be thrown away.
+      term.onData((data) => {
+        if (term.options.disableStdin) return
+        socket.emit("terminal-input", { sessionId: sessionCode, data })
       })
-      socket.on("connect_error", () => toast.error("Unable to connect to relay server"))
-
-      term.onData((data) => socket.emit("terminal-input", { sessionId: sessionCode, data }))
-      term.onResize(({ cols, rows }) => socket.emit("resize", { sessionId: sessionCode, cols, rows }))
+      term.onResize(({ cols, rows }) => {
+        if (term.options.disableStdin) return
+        socket.emit("resize", { sessionId: sessionCode, cols, rows })
+      })
 
       const handleResize = () => requestAnimationFrame(() => fitAddon.fit())
       window.addEventListener("resize", handleResize)
@@ -91,15 +153,7 @@ export default function TerminalView({ sessionCode, onStatusChange }: Props) {
       ;(container as any).__cleanup = () => {
         window.removeEventListener("resize", handleResize)
         socket.emit("leave-session", sessionCode)
-        ;[
-          "session-joined",
-          "terminal-output",
-          "viewer-count",
-          "user-connected",
-          "viewer-disconnected",
-          "session-ended",
-          "connect_error",
-        ].forEach((ev) => socket.off(ev))
+        Object.entries(handlers).forEach(([event, handler]) => socket.off(event, handler))
         socket.disconnect()
         term.dispose()
       }
@@ -110,12 +164,45 @@ export default function TerminalView({ sessionCode, onStatusChange }: Props) {
       ;(container as any).__cleanup?.()
       ;(container as any).__cleanup = undefined
     }
-  }, [router, sessionCode])
+    // Re-runs on a new access key, which re-joins with the key the viewer just entered.
+  }, [router, sessionCode, accessKey])
 
-  // ... keep your existing useEffect and state above ...
+  const submitKey = (e: React.FormEvent) => {
+    e.preventDefault()
+    const next = keyInput.trim()
+    if (!next || next === accessKey) return
+
+    // Keep the fragment in step so a refresh (or a copied URL) carries the key too.
+    window.location.hash = encodeURIComponent(next)
+    setStatus("connecting")
+    setAccessKey(next)
+  }
 
   return (
     <div className="relative flex h-screen flex-col bg-background">
+      {/* ACCESS KEY OVERLAY */}
+      {status === "key-required" && (
+        <div className="absolute inset-0 z-50 flex items-center justify-center bg-background">
+          <form onSubmit={submitKey} className="w-full max-w-md space-y-4 border p-8 text-center">
+            <h1 className="text-3xl font-medium">Access Key Required</h1>
+            <p className="text-sm text-muted-foreground">
+              Session {sessionCode} is protected. Paste the key shown on the host&apos;s terminal, or open the full link
+              they shared.
+            </p>
+            <Input
+              autoFocus
+              value={keyInput}
+              onChange={(e) => setKeyInput(e.target.value)}
+              placeholder="access key"
+              className="text-center font-mono"
+            />
+            <Button type="submit" className="w-full" disabled={!keyInput.trim()}>
+              Join Session
+            </Button>
+          </form>
+        </div>
+      )}
+
       {/* INVALID SESSION OVERLAY */}
       {status === "invalid" && (
         <div className="absolute inset-0 z-50 flex items-center justify-center bg-background">
@@ -144,6 +231,15 @@ export default function TerminalView({ sessionCode, onStatusChange }: Props) {
         <div className="flex items-center gap-4">
           <span className="text-xs tracking-[0.25em] uppercase">Session {sessionCode}</span>
           <span className="text-xs text-green-500">{viewerCount} VIEWERS</span>
+          {readOnly && (
+            <span
+              className="flex items-center gap-1.5 rounded-full border border-yellow-500/40 px-2 py-0.5 text-[10px] tracking-[0.18em] text-yellow-500 uppercase"
+              title="The host shared this session in read-only mode"
+            >
+              <Eye className="h-3 w-3" />
+              Read-only
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
@@ -160,22 +256,29 @@ export default function TerminalView({ sessionCode, onStatusChange }: Props) {
               Leave Session
             </Button>
 
-            {/* Button 2: Stop Session */}
-            <Button
-              variant="destructive"
-              size="sm"
-              onClick={() => {
-                socket.emit("stop-session", sessionCode)
-              }}
-            >
-              Stop Session
-            </Button>
+            {/* Button 2: Stop Session — the relay refuses this in read-only mode, so
+                showing it would be a button that silently does nothing. */}
+            {!readOnly && (
+              <Button
+                variant="destructive"
+                size="sm"
+                onClick={() => {
+                  socket.emit("stop-session", sessionCode)
+                }}
+              >
+                Stop Session
+              </Button>
+            )}
             {status === "connected" && <SidebarTrigger className="ml-2" />}
           </div>
         </div>
       </div>
 
-      <div ref={terminalRef} className="h-full w-full" />
+      {/* Relative so the cursor layer overlays the terminal box, and only the terminal box */}
+      <div className="relative h-full w-full">
+        <div ref={terminalRef} className="h-full w-full" />
+        {status === "connected" && <CursorLayer />}
+      </div>
     </div>
   )
 }

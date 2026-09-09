@@ -218,12 +218,8 @@ export default function AISettings({ isOpen, onClose }: AISettingsProps) {
               <p className="text-[10px] font-medium tracking-widest text-muted-foreground uppercase">How to connect</p>
               <ol className="list-decimal space-y-2 pl-4 text-[10px] leading-relaxed text-muted-foreground">
                 <li>
-                  Install <a
-                    href="https://ollama.com"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-foreground underline"
-                  >
+                  Install{" "}
+                  <a href="https://ollama.com" target="_blank" rel="noreferrer" className="text-foreground underline">
                     Ollama
                   </a>{" "}
                   and pull a model, e.g. <code className="font-mono text-foreground">ollama pull llama3.2</code>.
@@ -231,7 +227,7 @@ export default function AISettings({ isOpen, onClose }: AISettingsProps) {
                 <li>
                   Allow this site to call it. Before starting Ollama, set:
                   <br />
-                  <code className="mt-1 block break-all rounded bg-black/30 px-2 py-1 font-mono text-foreground">
+                  <code className="mt-1 block rounded bg-black/30 px-2 py-1 font-mono break-all text-foreground">
                     OLLAMA_ORIGINS={siteOrigin || "https://your-app-domain"}
                   </code>
                   then (re)start Ollama — it only reads this on startup. Use{" "}
@@ -240,8 +236,8 @@ export default function AISettings({ isOpen, onClose }: AISettingsProps) {
                 </li>
                 <li>
                   Expose it publicly with a tunnel, e.g.{" "}
-                  <code className="font-mono text-foreground">cloudflared tunnel --url http://localhost:11434</code>{" "}
-                  (or a VS Code dev tunnel), and paste the resulting HTTPS URL above.
+                  <code className="font-mono text-foreground">cloudflared tunnel --url http://localhost:11434</code> (or
+                  a VS Code dev tunnel), and paste the resulting HTTPS URL above.
                 </li>
                 <li>
                   Click <span className="text-foreground">Save Endpoint</span>, then{" "}

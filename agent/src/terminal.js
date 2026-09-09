@@ -92,12 +92,12 @@ function renderHeader(options) {
   saveCursor();
 
   const headerLines = [
-    `${c.bold}${c.white}termirror${c.reset} ${c.gray}v1.0${c.reset}${(options && options.debug) ? `  ${c.blue}[debug]${c.reset}` : ""}`,
-    ``,
+    `${c.bold}${c.white}termirror${c.reset} ${c.gray}v1.0${c.reset}${(options && options.readOnly) ? `  ${c.yellow}[read-only]${c.reset}` : `  ${c.gray}[interactive]${c.reset}`}${(options && options.debug) ? `  ${c.blue}[debug]${c.reset}` : ""}`,
+    `${c.gray}access key:${c.reset} ${c.yellow}${config.sessionKey}${c.reset}  ${c.gray}share the full link below — the code alone will not get anyone in${c.reset}`,
     `${status}  ${c.cyan}${config.sessionId}${c.reset}  ${c.gray}${state.viewers} viewer(s)${c.reset}  ${c.gray}${uptime()}${c.reset}`,
     `${c.gray}${config.shell}${c.reset}  ${c.gray}${os.hostname()}${c.reset}`,
     hr(),
-    `${c.dim}Live at: ${config.frontendUrl}/session/${config.sessionId}${c.reset}`,
+    `${c.dim}Live at: ${config.frontendUrl}/session/${config.sessionId}#${config.sessionKey}${c.reset}`,
     hr(),
   ];
 
@@ -110,9 +110,11 @@ function renderHeader(options) {
   restoreCursor();
 }
 
-function initialRender() {
+function initialRender(options) {
   write(ansiEscapes.clearScreen);
-  renderHeader({}); // Initial render might not have options yet, or we can pass them
+  // Options are passed through so the very first frame does not label a read-only
+  // session "[interactive]" for the second before the next render corrects it.
+  renderHeader(options || {});
 
   moveTo(HEADER_LINES + 1, 0);
 }

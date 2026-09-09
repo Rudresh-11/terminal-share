@@ -19,7 +19,11 @@ function connect(options) {
     state.reconnectAttempts = 0;
     terminal.renderHeader(options);
 
-    state.socket.emit("register-session", config.sessionId);
+    state.socket.emit("register-session", {
+      sessionId: config.sessionId,
+      token: config.sessionKey,
+      readOnly: Boolean(options && options.readOnly),
+    });
 
     terminal.log("ok", `relay connected (id: ${state.socket.id})`, options);
     terminal.log("debug", `socket transport: ${state.socket.io.engine.transport.name}`, options);
@@ -47,8 +51,12 @@ function connect(options) {
     terminal.log("debug", err.stack?.split("\n")[1]?.trim() ?? "", options);
   });
 
+  state.socket.on("register-rejected", ({ reason }) => {
+    terminal.log("err", `relay refused this session code (${reason}) — restart to get a new one`, options);
+  });
+
   state.socket.on("user-connected", ({ viewers: count }) => {
-    state.viewers = count + 1;
+    state.viewers = count;
     terminal.renderHeader(options);
     terminal.log("ok", `viewer connected (total: ${state.viewers})`, options);
     pty.spawnShell(options);

@@ -3,6 +3,7 @@
 import { useState } from "react"
 
 import { SidebarProvider, SidebarInset } from "@/components/ui/sidebar"
+import { SessionPresenceProvider } from "@/hooks/use-session-presence"
 import TerminalView, { type SessionStatus } from "./terminal-view"
 import AISidebar from "./ai-prompt"
 
@@ -22,24 +23,26 @@ export default function SessionShell({ sessionCode }: Props) {
   const [status, setStatus] = useState<SessionStatus>("connecting")
 
   return (
-    <SidebarProvider
-      style={
-        {
-          "--sidebar-width": "24rem",
-        } as React.CSSProperties
-      }
-    >
-      <div className="flex h-screen w-full overflow-hidden bg-background">
-        {/* Main Terminal */}
-        <SidebarInset className="flex-1 overflow-hidden">
-          <main className="h-full w-full">
-            <TerminalView sessionCode={sessionCode} onStatusChange={setStatus} />
-          </main>
-        </SidebarInset>
+    <SessionPresenceProvider sessionCode={sessionCode}>
+      <SidebarProvider
+        style={
+          {
+            "--sidebar-width": "24rem",
+          } as React.CSSProperties
+        }
+      >
+        <div className="flex h-screen w-full overflow-hidden bg-background">
+          {/* Main Terminal */}
+          <SidebarInset className="flex-1 overflow-hidden">
+            <main className="h-full w-full">
+              <TerminalView sessionCode={sessionCode} onStatusChange={setStatus} />
+            </main>
+          </SidebarInset>
 
-        {/* AI Sidebar — only once the session is live */}
-        {status === "connected" && <AISidebar sessionCode={sessionCode} />}
-      </div>
-    </SidebarProvider>
+          {/* AI + chat sidebar — only once the session is live */}
+          {status === "connected" && <AISidebar sessionCode={sessionCode} />}
+        </div>
+      </SidebarProvider>
+    </SessionPresenceProvider>
   )
 }
