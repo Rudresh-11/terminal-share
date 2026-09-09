@@ -15,6 +15,10 @@ Terminal state lives in the agent; the relay routes by Socket.io room (the room 
 
 **Authorization model:** the 6-digit code is just a room name — small enough to enumerate — so the agent also generates a 12-character **access key** (`config.sessionKey`) and registers it with the relay. A viewer must present that key to join, and afterwards *room membership is the authorization check*: `terminal-input`, `resize`, `cursor`, `chat-message`, `nickname-change`, and `stop-session` are all dropped unless `socket.sessionId` matches, so knowing a code is not enough to type into a session. Sessions registered without a key (agents older than this change) stay open to anyone with the code, exactly as before.
 
+**Session control:** the viewer who has been watching longest holds control, and only that viewer may `stop-session`. `session.participants` is a Map, so its insertion order *is* join order — the first key is the earliest viewer still present, deleting anyone leaves the queue intact, and a later joiner goes to the back and inherits control only if everyone ahead of them leaves. The relay announces the holder via `presence-state.controller` on join and `controller-changed` on every handover; the client hides the Stop Session button for everyone else and toasts the viewer who inherits it.
+
+**Idle teardown:** when the last viewer leaves, the relay starts a timer (`EMPTY_SESSION_TIMEOUT_MS`, default 60 s) and then `force-stop`s the agent, emits `session-ended`, and deletes the session. It is a grace period rather than an instant reap because **a viewer refreshing the page drops the count to zero for about a second**, and that must not kill the host's session — joining cancels the timer. The timer only starts when a session that *had* viewers loses its last one, so a session waiting for its first viewer is never reaped, and it is cancelled whenever the session is deleted for another reason.
+
 **Read-only sessions:** `termirror --read-only` registers the session with `readOnly: true`, and the relay then drops `terminal-input`, `resize`, and `stop-session` from every non-agent socket (`isWriteBlocked`). Chat, cursors, and scrollback still flow, because none of those write to the host's shell. The flag is enforced server-side on purpose — the client also disables the AI Execute/Paste buttons, hides Stop Session, and sets xterm's `disableStdin`, but hiding UI alone would leave the events reachable from a devtools console.
 
 | Event | Direction | Notes |
@@ -26,7 +30,8 @@ Terminal state lives in the agent; the relay routes by Socket.io room (the room 
 | `terminal-data` | agent → server | Buffered into the session's scrollback, then re-emitted to the room as `terminal-output`. Only the registered agent socket may send it. |
 | `terminal-input` | viewer → server → agent | `{ sessionId, data }` in; the agent receives just `data`. |
 | `resize` | either direction | `{ sessionId, cols, rows }`. |
-| `stop-session` | viewer → server | Server emits `force-stop` to the agent socket only. |
+| `stop-session` | viewer → server | Server emits `force-stop` to the agent socket only, and only when the sender is the session's controller (and the session is not read-only). |
+| `controller-changed` | server → room | `{ id }` — the viewer who now controls the session, or `null` when nobody is left. |
 | `agent-disconnected` / socket `disconnect` | agent → server | Deletes the session and emits `session-ended` to viewers. |
 
 ### Presence, cursors, and chat
@@ -75,7 +80,7 @@ None of the three packages has a test framework — do not invent test commands;
 
 ### Environment
 - Agent: `SITE_URL` (relay URL, overridden by `--relay`; defaults to the hosted Render backend), `FRONTEND_URL` (viewer URL, overridden by `--frontend`; otherwise derived from the relay), and `SHELL` (ignored on Windows, which always spawns `powershell.exe`). `.env` is loaded from the process CWD.
-- Backend: `ADMIN_TOKEN` gates `GET /sessions`, which lists live session codes. Without it that route 404s — leave it unset unless you need the listing, and send it as `x-admin-token`.
+- Backend: `ADMIN_TOKEN` gates `GET /sessions`, which lists live session codes. Without it that route 404s — leave it unset unless you need the listing, and send it as `x-admin-token`. `EMPTY_SESSION_TIMEOUT_MS` (default 60000) is how long a session survives with no viewers; set it low (e.g. 2000) when testing the idle teardown.
 - Client: `NEXT_PUBLIC_SOCKET_URL` (defaults to `http://localhost:3001`). AI keys are supplied by the user at runtime and never read from env.
 - The client socket is a module-level singleton in `lib/socket.ts` with `autoConnect: false` and `transports: ["websocket"]` only — there is no polling fallback, so a host that cannot upgrade to WebSocket fails outright.
 

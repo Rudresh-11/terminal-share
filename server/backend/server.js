@@ -29,6 +29,11 @@ const MAX_MESSAGE_LENGTH = 2000;
 const MAX_NICKNAME_LENGTH = 24;
 const DEFAULT_COLOR = "#22c55e";
 
+// How long a session may sit with nobody watching before it is torn down. A grace
+// period rather than an instant reap because a viewer refreshing the page drops the
+// viewer count to zero for a second, and that must not kill the host's session.
+const EMPTY_SESSION_TIMEOUT_MS = Number(process.env.EMPTY_SESSION_TIMEOUT_MS || 60000);
+
 // Nicknames and chat are rendered in every other viewer's browser, so control
 // characters and oversized strings are stripped here rather than trusted.
 function cleanText(value, maxLength) {
@@ -49,6 +54,48 @@ function cleanColor(value) {
 
 function participantList(session) {
   return Array.from(session.participants.values());
+}
+
+// Control of the session belongs to whoever has been watching longest. participants is
+// a Map, so its insertion order *is* join order: the first key is the earliest viewer
+// still present, and deleting anyone leaves the rest of the queue intact. A viewer who
+// joins later goes to the back and only inherits control if everyone ahead leaves.
+function controllerId(session) {
+  const first = session.participants.keys().next();
+  return first.done ? null : first.value;
+}
+
+function announceController(sessionId, session) {
+  const id = controllerId(session);
+
+  if (id === session.announcedController) return;
+
+  session.announcedController = id;
+  io.to(sessionId).emit("controller-changed", { id });
+}
+
+function cancelEmptyTimer(session) {
+  if (!session.emptyTimer) return;
+  clearTimeout(session.emptyTimer);
+  session.emptyTimer = null;
+}
+
+// Started only when the last viewer leaves a session someone had joined, so a session
+// waiting for its first viewer is never reaped.
+function scheduleEmptyTimeout(sessionId, session) {
+  cancelEmptyTimer(session);
+
+  session.emptyTimer = setTimeout(() => {
+    // The session may have been replaced or deleted while the timer was pending.
+    if (activeSessions.get(sessionId) !== session) return;
+    if (session.participants.size > 0) return;
+
+    console.log(`Session idle with no viewers, ending: ${sessionId}`);
+
+    io.to(session.agentSocketId).emit("force-stop");
+    io.to(sessionId).emit("session-ended");
+    activeSessions.delete(sessionId);
+  }, EMPTY_SESSION_TIMEOUT_MS);
 }
 
 function safeEqual(a, b) {
@@ -151,7 +198,9 @@ io.on("connection", (socket) => {
         viewers: 0,
         history: [],
         historyBytes: 0,
-        participants: new Map(), // socket.id -> { id, nickname, color }
+        participants: new Map(), // socket.id -> { id, nickname, color }, in join order
+        announcedController: null,
+        emptyTimer: null,
         chat: [],
       });
     }
@@ -214,9 +263,17 @@ io.on("connection", (socket) => {
 
     session.participants.set(socket.id, participant);
 
-    socket.emit("presence-state", { participants: participantList(session), you: participant.id });
+    // Someone is watching again, so the idle teardown no longer applies.
+    cancelEmptyTimer(session);
+
+    socket.emit("presence-state", {
+      participants: participantList(session),
+      you: participant.id,
+      controller: controllerId(session),
+    });
     socket.emit("chat-history", { messages: session.chat });
     socket.to(sessionId).emit("presence-join", { participant });
+    announceController(sessionId, session);
 
     session.viewers++;
 
@@ -322,6 +379,7 @@ io.on("connection", (socket) => {
 
       // A reconnecting agent may already have re-registered under a new socket.
       if (session && session.agentSocketId === socket.id) {
+        cancelEmptyTimer(session);
         activeSessions.delete(socket.sessionId);
         console.log(`Session expired: ${socket.sessionId}`);
         socket.to(socket.sessionId).emit("session-ended");
@@ -337,6 +395,13 @@ io.on("connection", (socket) => {
         session.participants.delete(socket.id);
         socket.to(socket.sessionId).emit("presence-leave", { id: socket.id });
         io.to(socket.sessionId).emit("viewer-count", session.viewers);
+
+        // Whoever is now longest-present inherits control of the session.
+        announceController(socket.sessionId, session);
+
+        if (session.participants.size === 0) {
+          scheduleEmptyTimeout(socket.sessionId, session);
+        }
       }
 
       socket.to(socket.sessionId).emit("viewer-disconnected", {
@@ -360,10 +425,13 @@ io.on("connection", (socket) => {
 
   socket.on("agent-disconnected", (sessionId) => {
     if (socket.role !== "agent" || socket.sessionId !== sessionId) return;
-    if (!activeSessions.has(sessionId)) return;
+
+    const session = activeSessions.get(sessionId);
+    if (!session) return;
 
     console.log(`Agent disconnected: ${sessionId}`);
 
+    cancelEmptyTimer(session);
     activeSessions.delete(sessionId);
 
     socket.to(sessionId).emit("session-ended");
@@ -376,11 +444,15 @@ io.on("connection", (socket) => {
     if (socket.sessionId !== sessionId) return;
 
     const session = activeSessions.get(sessionId);
+    if (!session) return;
 
     // A host who shared a watch-only session did not hand over the kill switch.
-    if (session && !isWriteBlocked(session, socket)) {
-      io.to(session.agentSocketId).emit("force-stop");
-    }
+    if (isWriteBlocked(session, socket)) return;
+
+    // Only the viewer holding control may end the session for everyone.
+    if (socket.id !== controllerId(session)) return;
+
+    io.to(session.agentSocketId).emit("force-stop");
   });
 });
 

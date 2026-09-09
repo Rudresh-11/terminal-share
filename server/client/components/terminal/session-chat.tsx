@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useRef, useState } from "react"
-import { Check, ChevronRight, Pencil, Shuffle, Users } from "lucide-react"
+import { Check, ChevronRight, Pencil, ShieldCheck, Shuffle, Users } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -14,7 +14,7 @@ function timeLabel(at: number) {
 }
 
 export default function SessionChat() {
-  const { identity, selfId, participants, messages, sendMessage, setNickname } = useSessionPresence()
+  const { identity, selfId, controllerId, participants, messages, sendMessage, setNickname } = useSessionPresence()
   const [draft, setDraft] = useState("")
   const [isEditingName, setIsEditingName] = useState(false)
   const [nameDraft, setNameDraft] = useState(identity.nickname)
@@ -56,6 +56,9 @@ export default function SessionChat() {
               <span className="h-2 w-2 rounded-full" style={{ backgroundColor: participant.color }} />
               {participant.nickname}
               {participant.id === selfId && <span className="text-muted-foreground">(you)</span>}
+              {participant.id === controllerId && (
+                <ShieldCheck className="h-3 w-3 text-muted-foreground" aria-label="Controls this session" />
+              )}
             </span>
           ))}
         </div>

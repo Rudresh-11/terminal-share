@@ -33,6 +33,9 @@ type PresenceValue = {
   selfId: string | null
   /** Host started the agent with --read-only: viewers may watch but not write. */
   readOnly: boolean
+  /** Longest-present viewer, who alone may stop the session. */
+  controllerId: string | null
+  isController: boolean
   participants: Participant[]
   cursors: RemoteCursor[]
   messages: ChatMessage[]
@@ -54,6 +57,7 @@ export function SessionPresenceProvider({ sessionCode, children }: { sessionCode
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [cursors, setCursors] = useState<Record<string, RemoteCursor>>({})
   const [readOnly, setReadOnly] = useState(false)
+  const [controllerId, setControllerId] = useState<string | null>(null)
   const lastCursorSent = useRef(0)
 
   useEffect(() => {
@@ -61,10 +65,21 @@ export function SessionPresenceProvider({ sessionCode, children }: { sessionCode
       if (status === "success") setReadOnly(Boolean(locked))
     }
 
-    const onPresenceState = ({ participants: list, you }: { participants: Participant[]; you: string }) => {
+    const onPresenceState = ({
+      participants: list,
+      you,
+      controller,
+    }: {
+      participants: Participant[]
+      you: string
+      controller: string | null
+    }) => {
       setParticipants(list)
       setSelfId(you)
+      setControllerId(controller ?? null)
     }
+
+    const onControllerChanged = ({ id }: { id: string | null }) => setControllerId(id)
 
     const onPresenceJoin = ({ participant }: { participant: Participant }) => {
       setParticipants((prev) => [...prev.filter((p) => p.id !== participant.id), participant])
@@ -92,10 +107,12 @@ export function SessionPresenceProvider({ sessionCode, children }: { sessionCode
     const onSessionEnded = () => {
       setParticipants([])
       setCursors({})
+      setControllerId(null)
     }
 
     socket.on("session-joined", onSessionJoined)
     socket.on("presence-state", onPresenceState)
+    socket.on("controller-changed", onControllerChanged)
     socket.on("presence-join", onPresenceJoin)
     socket.on("presence-leave", onPresenceLeave)
     socket.on("presence-update", onPresenceUpdate)
@@ -107,6 +124,7 @@ export function SessionPresenceProvider({ sessionCode, children }: { sessionCode
     return () => {
       socket.off("session-joined", onSessionJoined)
       socket.off("presence-state", onPresenceState)
+      socket.off("controller-changed", onControllerChanged)
       socket.off("presence-join", onPresenceJoin)
       socket.off("presence-leave", onPresenceLeave)
       socket.off("presence-update", onPresenceUpdate)
@@ -160,6 +178,8 @@ export function SessionPresenceProvider({ sessionCode, children }: { sessionCode
       identity,
       selfId,
       readOnly,
+      controllerId,
+      isController: Boolean(selfId) && selfId === controllerId,
       participants,
       cursors: remoteCursors,
       messages,
@@ -167,7 +187,18 @@ export function SessionPresenceProvider({ sessionCode, children }: { sessionCode
       sendCursor,
       setNickname,
     }),
-    [identity, selfId, readOnly, participants, remoteCursors, messages, sendMessage, sendCursor, setNickname]
+    [
+      identity,
+      selfId,
+      readOnly,
+      controllerId,
+      participants,
+      remoteCursors,
+      messages,
+      sendMessage,
+      sendCursor,
+      setNickname,
+    ]
   )
 
   return <PresenceContext.Provider value={value}>{children}</PresenceContext.Provider>

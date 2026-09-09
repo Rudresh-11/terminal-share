@@ -40,7 +40,21 @@ export default function TerminalView({ sessionCode, onStatusChange }: Props) {
   const [status, setStatus] = useState<SessionStatus>("connecting")
   const [accessKey, setAccessKey] = useState(keyFromLocation)
   const [keyInput, setKeyInput] = useState("")
-  const { identity, readOnly } = useSessionPresence()
+  const { identity, readOnly, isController, controllerId, selfId } = useSessionPresence()
+  const sawAnotherController = useRef(false)
+
+  // Control moves down the join queue as viewers leave, so tell whoever inherits it —
+  // but only on a real handover, not to the first viewer who had it from the start.
+  useEffect(() => {
+    if (!controllerId || !selfId) return
+
+    if (controllerId !== selfId) {
+      sawAnotherController.current = true
+    } else if (sawAnotherController.current) {
+      sawAnotherController.current = false
+      toast.info("You now control this session")
+    }
+  }, [controllerId, selfId])
 
   // Held in a ref so renaming yourself mid-session does not re-run the effect below
   // and tear down the terminal — the relay is told about renames over its own event.
@@ -256,9 +270,10 @@ export default function TerminalView({ sessionCode, onStatusChange }: Props) {
               Leave Session
             </Button>
 
-            {/* Button 2: Stop Session — the relay refuses this in read-only mode, so
-                showing it would be a button that silently does nothing. */}
-            {!readOnly && (
+            {/* Button 2: Stop Session — only the viewer holding control may end the
+                session, and the relay refuses it in read-only mode, so anyone else
+                would be looking at a button that silently does nothing. */}
+            {!readOnly && isController && (
               <Button
                 variant="destructive"
                 size="sm"
