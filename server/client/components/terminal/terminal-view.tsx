@@ -6,18 +6,26 @@ import { toast } from "sonner"
 import { socket } from "@/lib/socket"
 import { Button } from "@/components/ui/button"
 import { SidebarTrigger } from "../ui/sidebar"
-import { Settings } from "lucide-react"
+
+export type SessionStatus = "connecting" | "connected" | "invalid"
 
 type Props = {
   sessionCode: string
+  onStatusChange?: (status: SessionStatus) => void
 }
 
-export default function TerminalView({ sessionCode }: Props) {
+export default function TerminalView({ sessionCode, onStatusChange }: Props) {
   const router = useRouter()
   const terminalRef = useRef<HTMLDivElement | null>(null)
   const termRef = useRef<any>(null)
   const [viewerCount, setViewerCount] = useState(0)
-  const [status, setStatus] = useState<"connecting" | "connected" | "invalid">("connecting")
+  const [status, setStatus] = useState<SessionStatus>("connecting")
+
+  // Report status upward without pulling the callback into the socket effect below —
+  // an inline callback there would tear down and re-create the terminal on every render.
+  useEffect(() => {
+    onStatusChange?.(status)
+  }, [status, onStatusChange])
 
   useEffect(() => {
     if (!terminalRef.current) return
@@ -66,6 +74,9 @@ export default function TerminalView({ sessionCode }: Props) {
       socket.on("viewer-disconnected", ({ viewers }) => toast.info(`Viewer disconnected (${viewers} viewers left)`))
       socket.on("session-ended", () => {
         toast.error("Host disconnected")
+        // Drop back out of "connected" so the AI sidebar unmounts — there is no
+        // longer an agent on the other end to receive its commands.
+        setStatus("invalid")
         setTimeout(() => router.push("/"), 1500)
       })
       socket.on("connect_error", () => toast.error("Unable to connect to relay server"))
@@ -159,7 +170,7 @@ export default function TerminalView({ sessionCode }: Props) {
             >
               Stop Session
             </Button>
-            <SidebarTrigger className="ml-2" />
+            {status === "connected" && <SidebarTrigger className="ml-2" />}
           </div>
         </div>
       </div>

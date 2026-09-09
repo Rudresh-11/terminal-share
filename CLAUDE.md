@@ -3,56 +3,72 @@
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 ## Project Overview
-Termirror (terminal-share) is a minimal collaborative terminal sharing application that allows users to share their terminal sessions in real-time, with an optional AI assistant that translates natural language into shell commands.
+Termirror (terminal-share) is a minimal collaborative terminal sharing application: a CLI agent mirrors a local shell to a relay server, and browser viewers watch and type into it live. An optional AI panel turns natural language into shell commands that are injected into the same session.
 
-### Architecture
-The project follows a three-tier architecture:
-- **Agent (`/agent`)**: A Node.js CLI tool (published as `@rudresh-11/termirror`, bin: `termirror`) that uses `node-pty` to capture a local terminal session and streams it to the relay server via Socket.io. Source lives in `/agent/src` (`cli.js`, `config.js`, `index.js`, `pty.js`, `socket.js`, `state.js`, `terminal.js`); `agent.js` is the entry point.
-- **Backend (`/server/backend`)**: A Node.js relay server (Express + Socket.io, `server.js`) that manages 6-digit session codes and routes terminal data between the agent and viewers. It holds no terminal state itself — it just relays Socket.io events by session room.
-- **Frontend (`/server/client`)**: A Next.js (App Router) application that renders the shared terminal using `xterm.js` and lets remote users view/interact with it, plus an AI panel that turns natural-language prompts into shell commands.
+### Three tiers
+- **Agent (`/agent`)** — Node.js CLI published as `@rudresh-11/termirror` (bin: `termirror`). CommonJS, no build step. `agent.js` just calls `src/index.js#main`. Modules: `cli.js` (commander flags), `config.js` (relay URL, shell, 6-digit `sessionId` from nanoid), `state.js` (single mutable singleton shared by all modules), `terminal.js` (ANSI dashboard drawn at fixed cursor rows), `pty.js` (node-pty spawn + data pump), `socket.js` (all relay event wiring).
+- **Backend (`/server/backend`)** — Express 5 + Socket.io relay (`server.js`, ~150 lines). Holds no terminal state; only an in-memory `activeSessions` Map of `sessionId → { agentSocketId, createdAt, viewers }`. HTTP surface is just `/`, `/health`, `/sessions`. CORS and Socket.io origin are both wide open (`*`).
+- **Frontend (`/server/client`)** — Next.js 16 App Router (React 19, Tailwind v4, shadcn/ui). Two routes: `/` (landing + 6-digit join form) and `/session/[code]` (xterm terminal + AI sidebar).
 
-### Relay protocol (Socket.io events between agent, backend, and client)
-- `register-session` (agent → server): agent announces its 6-digit session code, joins that room as `role: "agent"`.
-- `join-session` (viewer → server): viewer joins a room; server replies with `session-joined` and broadcasts `viewer-count` / `user-connected`.
-- `terminal-data` (agent → server → viewers, as `terminal-output`): raw PTY output.
-- `terminal-input` (viewer → server → agent): keystrokes typed remotely.
-- `resize` (either direction): terminal cols/rows changes.
-- `stop-session` / `agent-disconnected` / socket `disconnect`: server tears down the session and emits `session-ended`; if the agent's socket disconnects, the session is deleted immediately (sessions are not persisted anywhere — losing the agent connection ends the session).
+### Relay protocol
+All state lives in the agent process; the backend only routes by Socket.io room (the room name *is* the 6-digit code).
 
-### AI assistant feature (frontend)
-- `server/client/lib/ai-service.ts`: builds the system prompt and calls the configured provider to turn a natural-language request into a single shell command (JSON `{ response, command }`). Supports a mock mode (API keys prefixed `test-`) for local testing without real credentials.
-- `server/client/lib/ai-models.ts`: lists selectable models per provider (Claude, OpenAI, etc.).
-- `server/client/hooks/use-ai-config.ts`: persists the user's chosen `AIProvider`/model/key.
-- `server/client/app/api/claude/route.ts`: server-side proxy route for Claude requests (keeps provider calls off the client where needed).
-- Generated commands are sent back into the session over the same `terminal-input` Socket.io channel as manual keystrokes — there is no separate "AI execute" transport.
+| Event | Direction | Notes |
+| --- | --- | --- |
+| `register-session` | agent → server | Payload is the bare code; rejected unless it matches `/^\d{6}$/`. Marks the socket `role: "agent"`. |
+| `join-session` | viewer → server | Server replies `session-joined` with `{ status: "success" \| "error" }`; an unknown code triggers the Invalid Session overlay on the client. |
+| `user-connected` / `viewer-disconnected` / `viewer-count` | server → room | `user-connected` is emitted *before* the viewer counter is incremented, so the agent renders `count + 1`. |
+| `terminal-data` | agent → server | Re-emitted to the room as `terminal-output` (raw PTY bytes). |
+| `terminal-input` | viewer → server → agent | `{ sessionId, data }` in; the agent receives just `data`. |
+| `resize` | either direction | `{ sessionId, cols, rows }`. |
+| `stop-session` | viewer → server | Server emits `force-stop` to the agent socket only. |
+| `agent-disconnected` / socket `disconnect` | agent → server | Deletes the session and emits `session-ended` to viewers. |
+
+Behaviors that are easy to miss and that shape most debugging:
+- **The PTY is not spawned until the first viewer joins** — `socket.js` calls `pty.spawnShell()` from its `user-connected` handler. An agent with no viewers has no shell and produces no output.
+- **Remote stop is polled, not direct.** `force-stop` only sets `state.remoteStopRequested`; `index.js` polls that flag every 500 ms and then runs `shutdown()`. This indirection exists because `socket.js` cannot require `index.js` without a cycle.
+- Sessions are purely in-memory and un-persisted: if the agent's socket drops, the session is deleted and viewers are routed home.
+
+### AI assistant (frontend only)
+- `lib/ai-service.ts` builds one shared system prompt and dispatches per provider. Supported providers are `openai`, `claude`, `gemini`, and `local` (Ollama). **Only `claude` is proxied server-side** (`app/api/claude/route.ts`, needed for CORS and the `x-api-key` header); OpenAI, Gemini, and Ollama are called directly from the browser with the user's key.
+- The model must return JSON `{ "response": ..., "command": ... }` as plain text; `ai-prompt.tsx` `JSON.parse`s it and falls back to displaying the raw text with an empty command. Ollama requests set `format: "json"` to make that reliable.
+- **Mock mode:** any key starting with `test-` short-circuits the network call, so the UI can be exercised without credentials.
+- `lib/ai-models.ts` returns hardcoded model lists for the hosted providers (their list endpoints are commented out); `local` models are fetched live from `<tunnel>/api/tags`.
+- `hooks/use-ai-config.ts` persists `{ provider, models, keys }` to `localStorage["ai-config"]` and syncs across components via a custom `ai-config-updated` window event rather than React context. Model choice is keyed per provider so switching providers never sends a foreign model id. For `local`, `keys.local` holds a Cloudflare Tunnel base URL, not an API key.
+- Generated commands go back over the ordinary `terminal-input` channel — "Execute" appends `\n`, "Paste in Terminal" does not. There is no separate AI transport, and nothing validates a command before it runs.
 
 ## Development Commands
 
-### Agent
-Run from the `/agent` directory:
-- Start agent: `npm start`
-- Start agent in debug mode: `npm run dev`
+Agent (`/agent`):
+- `npm start` — run against the default relay
+- `npm run dev` — `--debug --tail` (verbose socket logging plus a local mirror of PTY output)
+- Flags: `--relay <url>` overrides the relay, `--tail` mirrors output locally, `--debug` logs every socket event.
 
-### Backend Server
-Run from the `/server/backend` directory:
-- Start server: `npm start`
+Backend (`/server/backend`): `npm start` (port 3001, or `PORT`).
 
-### Frontend Client
-Run from the `/server/client` directory:
-- Development: `npm run dev`
-- Build: `npm run build`
-- Lint: `npm run lint`
-- Typecheck: `npm run typecheck`
-- Format: `npm run format`
+Frontend (`/server/client`): `npm run dev` (Turbopack), `npm run build`, `npm start`, `npm run lint`, `npm run typecheck`, `npm run format`.
 
-### Infrastructure
-- Docker: Use `docker-compose up` from the `/server` directory to start both the backend and frontend.
-- Vercel: `server/client` and `server/backend` each deploy as separate Vercel projects (set that directory as the project's Root Directory) and each carries its own `vercel.json`.
-  - `server/client` is zero-config Next.js.
-  - `server/backend` exports its `http.Server` from `api/index.js` (`server.js` skips `.listen()` when `process.env.VERCEL` is set) and relies on a catch-all rewrite to `/api/index` plus Fluid Compute so the Socket.io WebSocket upgrade and long-lived connections work. This requires Fluid Compute (default for new Vercel projects). Its `activeSessions` Map is in-memory per function instance — Vercel does not guarantee instance affinity across reconnects or multi-instance scaling, so under concurrent load or a redeploy, session/viewer state can fragment across instances. Accepted tradeoff for now; revisit with an external store (e.g. Redis) if this becomes a problem.
+None of the three packages has a test framework — do not invent test commands; verify changes by running the stack.
 
-## Code Style and Patterns
-- **Frontend**: Next.js App Router with Tailwind CSS and shadcn/ui.
-- **Communication**: Real-time data transfer is handled by Socket.io.
-- **Terminal Rendering**: `xterm.js` is used on the client for terminal emulation.
-- **PTY Management**: `node-pty` is used in the agent for terminal process control.
+### Running the whole stack locally
+1. `cd server/backend && npm start`
+2. `cd server/client && npm run dev`, with `NEXT_PUBLIC_SOCKET_URL=http://localhost:3001` in `.env.local`
+3. `cd agent && node agent.js --relay http://localhost:3001` (or set `SITE_URL`)
+4. The agent prints a **hardcoded production** viewer URL (`config.frontendUrl`), so for local work open `http://localhost:3000/session/<code>` yourself using the printed 6-digit code.
+
+### Environment
+- Agent: `SITE_URL` (relay URL, overridden by `--relay`; defaults to the hosted Render backend) and `SHELL` (ignored on Windows, which always spawns `powershell.exe`). `.env` is loaded from the process CWD.
+- Client: `NEXT_PUBLIC_SOCKET_URL` (defaults to `http://localhost:3001`). AI keys are supplied by the user at runtime and never read from env.
+- The client socket is a module-level singleton in `lib/socket.ts` with `autoConnect: false` and `transports: ["websocket"]` only — there is no polling fallback, so a host that cannot upgrade to WebSocket fails outright.
+
+### Deployment
+Two overlapping configurations exist; check which one the target Vercel project actually uses before editing.
+- `server/vercel.json` declares a **Vercel Services** setup (`client/` and `backend/` as services in one project, with `/api/*` rewritten to the backend).
+- `server/backend/vercel.json` and `server/client/vercel.json` are the **separate-project** setup (each directory set as its own project Root Directory). The backend exports its `http.Server` from `api/index.js`; `server.js` skips `.listen()` when `process.env.VERCEL` is set, and the catch-all rewrite to `/api/index` plus Fluid Compute is what makes the WebSocket upgrade and long-lived connections work.
+- Either way `activeSessions` is per function instance, and Vercel does not guarantee instance affinity across reconnects or scaling, so session/viewer state can fragment under concurrent load or a redeploy. Accepted tradeoff; an external store (e.g. Redis) is the fix if it becomes a problem.
+- `docker-compose up` from `/server` runs both services. Note that the client `Dockerfile` copies `.next/standalone` while `next.config.mjs` does not set `output: "standalone"` — that image needs the config change before it will build.
+
+## Code Style
+- Frontend: no semicolons, double quotes, 120-column Prettier with `prettier-plugin-tailwindcss`; run `npm run format` after touching `.tsx`. shadcn components live in `components/ui` (style `radix-maia`, base color `taupe`, Tabler icon library) — add them through the shadcn CLI rather than by hand.
+- `xterm` and `@xterm/addon-fit` must be imported dynamically inside `useEffect` (see `terminal-view.tsx`); they touch `window` and break SSR otherwise.
+- Agent code is CommonJS and mutates the shared `state.js` singleton instead of threading state through arguments — keep that pattern when adding modules.
