@@ -3,3 +3,6 @@ node_modules/
 .flaskenv*
 !.env.project
 !.env.vault
+CLAUDE.md
+CLAUDE.local.md
+.claude/

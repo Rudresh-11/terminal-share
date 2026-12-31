@@ -5,334 +5,293 @@
 import { useRouter } from "next/navigation"
 import Link from "next/link"
 import { useState } from "react"
-import { ArrowRight, Copy, Gift, Monitor, Terminal, Check } from "lucide-react"
+import { Check, Copy, Plus } from "lucide-react"
 
+import CommandMarquee from "@/components/landing/command-marquee"
+import FeatureStage from "@/components/landing/feature-stage"
+import Floor from "@/components/landing/floor"
+import KeystrokePath from "@/components/landing/keystroke-path"
+import ProductDemo from "@/components/landing/product-demo"
+import SiteNav from "@/components/landing/site-nav"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardHeader } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
+
+const GITHUB_URL = "https://github.com/Rudresh-11/terminal-share"
+const NPM_URL = "https://www.npmjs.com/package/@rudresh-11/termirror"
+const INSTALL_COMMAND = "npm i -g @rudresh-11/termirror@latest"
+
+function CopyCommand({ command }: { command: string }) {
+  const [copied, setCopied] = useState(false)
+
+  const copy = async () => {
+    await navigator.clipboard.writeText(command)
+    setCopied(true)
+    setTimeout(() => setCopied(false), 1200)
+  }
+
+  return (
+    <div className="flex items-center justify-between gap-3 border bg-muted/40 pl-4">
+      <code className="min-w-0 overflow-x-auto py-3 font-mono text-[13px] whitespace-nowrap">{command}</code>
+      <button
+        type="button"
+        onClick={copy}
+        aria-label={copied ? "Copied" : `Copy ${command}`}
+        className="shrink-0 p-3 text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        {copied ? <Check className="size-4 text-green-500" /> : <Copy className="size-4" />}
+      </button>
+    </div>
+  )
+}
+
+const FLAGS = [
+  { flag: "--read-only", body: "Viewers can watch and chat, but not type, resize or stop the session." },
+  { flag: "--tail", body: "Mirror the shared output in your own terminal as well." },
+  { flag: "--relay <url>", body: "Use a relay you host yourself instead of the public one." },
+  { flag: "--frontend <url>", body: "Change the viewer address printed in the link." },
+  { flag: "--debug", body: "Log every socket event, for when something isn't connecting." },
+]
+
+const QUESTIONS = [
+  {
+    q: "Can anyone with the link run commands on my machine?",
+    a: "Yes, unless you start with --read-only. Anyone who joins with the full link can type into your shell with your permissions, so send it only to people you trust.",
+  },
+  {
+    q: "What does the relay keep?",
+    a: "While a session is live it holds up to 64 KB of recent output and the last 100 chat messages in memory, so late joiners can catch up. Nothing is written to disk, and it's dropped when the session ends. Traffic isn't end-to-end encrypted, so use your own relay for sensitive work.",
+  },
+  {
+    q: "What if everyone closes the tab?",
+    a: "The session waits 60 seconds in case someone is only refreshing, then ends and stops the agent.",
+  },
+  {
+    q: "Which shell does it open?",
+    a: "PowerShell on Windows, and whatever your SHELL variable points to on macOS and Linux. It starts in your home folder when the first viewer joins.",
+  },
+  {
+    q: "Where does my AI key go?",
+    a: "It's saved in your browser. Requests to OpenAI, Gemini and Ollama go straight from your browser. Claude requests pass through this site's server, which forwards them.",
+  },
+]
 
 export default function Page() {
   const router = useRouter()
   const [sessionCode, setSessionCode] = useState("")
-  const [copied, setCopied] = useState<"install" | "run" | null>(null)
+  const [joinError, setJoinError] = useState(false)
 
-  const copyText = async (text: string, type: "install" | "run") => {
-    await navigator.clipboard.writeText(text)
-    setCopied(type)
-    setTimeout(() => setCopied(null), 1200)
-  }
+  function joinSession(event: React.FormEvent) {
+    event.preventDefault()
 
-  function joinSession() {
     // Accepts a bare code, "123456#key", or the whole link the host copied out of
     // their terminal — the key travels in the fragment either way.
     const raw = sessionCode.trim()
     const [codePart, keyPart] = raw.split("#")
     const code = codePart.replace(/.*\/session\//, "")
 
-    if (!/^\d{6}$/.test(code)) return
+    if (!/^\d{6}$/.test(code)) {
+      setJoinError(true)
+      return
+    }
     router.push(keyPart ? `/session/${code}#${encodeURIComponent(keyPart)}` : `/session/${code}`)
   }
 
   return (
-    <main className="relative min-h-screen overflow-hidden bg-background text-foreground selection:bg-green-500/30">
-      {/* IMMERSIVE BACKGROUND GRID (Gray colors kept verbatim) */}
-      <div className="pointer-events-none absolute inset-0 z-0 bg-[linear-gradient(to_right,#80808012_1px,transparent_1px),linear-gradient(to_bottom,#80808012_1px,transparent_1px)] mask-[radial-gradient(ellipse_60%_50%_at_50%_0%,#000_70%,transparent_100%)] bg-size-[24px_24px]" />
+    <div className="dark relative bg-background text-foreground [font-variant-ligatures:none] selection:bg-green-500/30">
+      {/* Sits above the footer, which stays pinned behind it and is uncovered at the end */}
+      <main className="relative z-10 overflow-x-clip bg-background">
+        <SiteNav />
 
-      {/* NAVBAR */}
-      <header className="sticky top-0 z-50 border-b border-border/50 bg-background/60 backdrop-blur-md transition-shadow duration-300 hover:shadow-[0_4px_30px_rgba(0,0,0,0.1)]">
-        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-6">
-          <Link
-            href="#"
-            className="group flex items-center gap-3 text-sm font-medium tracking-[0.2em] transition-opacity hover:opacity-80"
-          >
-            {/* Added dynamic shadow on hover to the 'T' box */}
-            <div className="flex h-7 w-7 items-center justify-center border border-primary/20 bg-primary/5 text-xs shadow-[0_0_10px_rgba(34,197,94,0.1)] transition-all duration-300 group-hover:scale-110 group-hover:shadow-[0_0_15px_rgba(34,197,94,0.2)]">
-              T
-            </div>
-            <span>
-              TERMINAL<span className="text-green-500">.</span>SHARE
-            </span>
-          </Link>
-
-          <nav className="flex items-center gap-6 text-xs tracking-[0.18em] text-muted-foreground uppercase">
-            {/* Added focus outline and scale transition to links */}
-            <Link href="#how-it-works" className="transition-all duration-300 hover:scale-105 hover:text-foreground">
-              Protocol
-            </Link>
-            <Link href="#" className="transition-all duration-300 hover:scale-105 hover:text-foreground">
-              Documentation
-            </Link>
-            {/* Button interaction logic kept same, just slightly smoother transition */}
-            <Button
-              asChild
-              variant="outline"
-              className="h-8 rounded-none border-border/50 bg-background/50 px-3 text-[11px] transition-all duration-300 hover:-translate-y-0.5 hover:bg-accent"
-            >
-              <Link href="https://github.com/Rudresh-11/terminal-share" target="_blank">
-                <Gift className="mr-2 h-3.5 w-3.5" />
-                GitHub
-              </Link>
-            </Button>
-          </nav>
-        </div>
-      </header>
-
-      {/* HERO (Paddings and Gaps kept exactly as you manually set them) */}
-      <section className="relative z-10 mx-auto grid min-h-[calc(100vh-4rem)] max-w-7xl gap-10 px-6 py-6 lg:grid-cols-2 lg:items-center">
-        {/* LEFT CONTENT */}
-        <div className="flex animate-in flex-col justify-center duration-700 slide-in-from-bottom-5 fade-in">
-          <div className="mb-4 inline-flex items-center gap-2 text-xs tracking-[0.3em] text-muted-foreground uppercase">
-            {"// Secure Remote Terminal Mirroring"}
-          </div>
-
-          <h1 className="max-w-xl text-5xl leading-[1.1] font-light tracking-tight md:text-7xl">
-            Live Stream <br />
-            <span className="bg-linear-to-r from-foreground to-foreground/50 bg-clip-text font-semibold text-transparent">
-              Your Terminal.
-            </span>
+        <section className="mx-auto grid max-w-7xl gap-8 px-6 pt-14 pb-12 lg:grid-cols-[1.35fr_1fr] lg:items-end lg:gap-16 lg:pt-20">
+          <h1 className="text-5xl leading-[1.02] font-medium tracking-[-0.045em] text-balance sm:text-6xl lg:text-[5.25rem]">
+            Your terminal, live in their browser.
           </h1>
 
-          <p className="mt-4 max-w-md text-sm leading-relaxed text-muted-foreground">
-            Simple, secure terminal sharing for collaborative debugging and demonstrations. Zero configuration required.
+          <div>
+            <p className="max-w-md leading-relaxed text-muted-foreground">
+              Run one command and send the link. Teammates watch your shell, type into it, and fix the problem with you.
+            </p>
+
+            <form id="join" onSubmit={joinSession} className="mt-6 max-w-md scroll-mt-40">
+              <label htmlFor="session-code" className="text-sm font-medium">
+                Join a session
+              </label>
+              <div className="mt-2 flex">
+                <Input
+                  id="session-code"
+                  value={sessionCode}
+                  onChange={(e) => {
+                    setSessionCode(e.target.value)
+                    setJoinError(false)
+                  }}
+                  placeholder="Link or 6-digit code"
+                  maxLength={300}
+                  autoComplete="off"
+                  aria-invalid={joinError}
+                  aria-describedby={joinError ? "session-code-error" : undefined}
+                  className="h-12 border-r-0 px-4"
+                />
+                <Button type="submit" className="h-12 px-6">
+                  Join session
+                </Button>
+              </div>
+              {joinError && (
+                <p id="session-code-error" role="alert" className="mt-2 text-sm text-destructive">
+                  That isn&apos;t a session link or a 6-digit code. Copy it again from the host&apos;s terminal.
+                </p>
+              )}
+            </form>
+          </div>
+        </section>
+
+        <section aria-label="Product demo" className="relative mx-auto max-w-7xl px-6 pb-20">
+          {/* Light spilling out from under the window, so the tilt reads as depth */}
+          <div className="pointer-events-none absolute inset-x-[-12%] -top-24 h-[900px] bg-[radial-gradient(ellipse_at_center,var(--primary),transparent_68%)] opacity-80" />
+          <ProductDemo />
+        </section>
+
+        <CommandMarquee />
+        <FeatureStage />
+        <KeystrokePath />
+
+        <section id="how-it-works" className="scroll-mt-16 border-t">
+          <div className="mx-auto max-w-7xl px-6 py-28 md:py-40">
+            <h2 className="max-w-3xl text-4xl leading-tight font-medium tracking-[-0.03em] md:text-6xl">
+              Sharing in under a minute
+            </h2>
+
+            <ol className="mt-14 grid gap-12 md:grid-cols-3 md:gap-8">
+              <li>
+                <h3 className="text-lg font-medium">1. Install the agent</h3>
+                <p className="mt-2 mb-5 text-sm leading-relaxed text-muted-foreground">
+                  You need{" "}
+                  <Link
+                    href="https://nodejs.org/en/download"
+                    target="_blank"
+                    className="text-foreground underline underline-offset-4"
+                  >
+                    Node.js
+                  </Link>{" "}
+                  on the machine you want to share.
+                </p>
+                <CopyCommand command={INSTALL_COMMAND} />
+              </li>
+              <li>
+                <h3 className="text-lg font-medium">2. Start a session</h3>
+                <p className="mt-2 mb-5 text-sm leading-relaxed text-muted-foreground">
+                  It prints a session code, an access key and a link.
+                </p>
+                <CopyCommand command="termirror" />
+              </li>
+              <li>
+                <h3 className="text-lg font-medium">3. Send the link</h3>
+                <p className="mt-2 mb-5 text-sm leading-relaxed text-muted-foreground">
+                  Viewers open it in a browser. They have nothing to install.
+                </p>
+                <div className="overflow-x-auto border bg-muted/40 px-4 py-3 font-mono text-[13px] whitespace-nowrap">
+                  /session/901162<span className="text-green-400">#kcbguaatytwj</span>
+                </div>
+              </li>
+            </ol>
+          </div>
+        </section>
+
+        <section id="options" className="scroll-mt-16 border-t">
+          <div className="mx-auto grid max-w-7xl gap-12 px-6 py-28 md:py-40 lg:grid-cols-[1fr_1.5fr] lg:gap-20">
+            <h2 className="text-4xl leading-tight font-medium tracking-[-0.03em] text-balance md:text-6xl lg:sticky lg:top-32 lg:self-start">
+              One command, a few useful flags
+            </h2>
+            <dl className="border-t">
+              {FLAGS.map(({ flag, body }) => (
+                <div key={flag} className="grid gap-2 border-b py-7 sm:grid-cols-[13rem_1fr] sm:gap-6">
+                  <dt className="font-mono text-green-400">{flag}</dt>
+                  <dd className="leading-relaxed text-muted-foreground">{body}</dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        </section>
+
+        <section id="questions" className="scroll-mt-16 border-t">
+          <div className="mx-auto grid max-w-7xl gap-12 px-6 py-28 md:py-40 lg:grid-cols-[1fr_1.5fr] lg:gap-20">
+            <h2 className="text-4xl leading-tight font-medium tracking-[-0.03em] text-balance md:text-6xl lg:sticky lg:top-32 lg:self-start">
+              Before you share your shell
+            </h2>
+            <div className="border-t">
+              {QUESTIONS.map(({ q, a }, i) => (
+                <details key={q} open={i === 0} className="group border-b">
+                  <summary className="flex cursor-pointer list-none items-center justify-between gap-6 py-6 text-lg font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+                    {q}
+                    <Plus className="size-5 shrink-0 text-muted-foreground transition-transform group-open:rotate-45" />
+                  </summary>
+                  <p className="max-w-xl pb-7 leading-relaxed text-muted-foreground">{a}</p>
+                </details>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        <section className="relative flex min-h-svh items-center border-t">
+          <Floor />
+          <div className="relative mx-auto w-full max-w-3xl px-6 py-28 text-center">
+            <h2 className="text-5xl leading-[1.02] font-medium tracking-[-0.045em] text-balance md:text-7xl">
+              Stop describing the error. Show them.
+            </h2>
+            <div className="mx-auto mt-10 max-w-md text-left">
+              <CopyCommand command={INSTALL_COMMAND} />
+            </div>
+            <p className="mt-5 text-muted-foreground">
+              Got a link already?{" "}
+              <Link href="#join" className="text-foreground underline underline-offset-4">
+                Join a session
+              </Link>
+            </p>
+          </div>
+        </section>
+      </main>
+
+      <footer className="landing-footer sticky bottom-0 flex min-h-[70svh] flex-col justify-between overflow-hidden px-6 pt-16">
+        <div className="mx-auto grid w-full max-w-7xl grid-cols-2 gap-10 md:grid-cols-[2fr_1fr_1fr]">
+          <p className="col-span-2 max-w-sm text-lg leading-relaxed md:col-span-1">
+            Share a live terminal with a link. Open source, and yours to host.
           </p>
-
-          <div className="mt-8 border-t border-border/50 pt-6">
-            <div className="mb-4 text-xs tracking-[0.25em] text-muted-foreground uppercase">Enter Access Code</div>
-
-            {/* Input focus states are kept same, just slightly smoother transition on the button hover */}
-            <div className="flex max-w-md transition-all duration-300 focus-within:shadow-[0_0_20px_rgba(34,197,94,0.1)] focus-within:ring-1 focus-within:ring-foreground/50">
-              <Input
-                value={sessionCode}
-                onChange={(e) => setSessionCode(e.target.value)}
-                placeholder="ENTER 6-DIGIT CODE"
-                maxLength={80}
-                className="h-14 rounded-none border-r-0 bg-background/50 text-center text-lg tracking-[0.35em] backdrop-blur-sm focus-visible:ring-0"
-              />
-              <Button
-                onClick={joinSession}
-                className="h-14 rounded-none px-8 tracking-[0.18em] uppercase transition-all duration-300 hover:text-white"
-              >
-                Join Session
-              </Button>
-            </div>
-          </div>
+          <ul className="space-y-3">
+            {[
+              ["Features", "#features"],
+              ["How it works", "#how-it-works"],
+              ["Options", "#options"],
+              ["Questions", "#questions"],
+            ].map(([label, href]) => (
+              <li key={href}>
+                <Link href={href} className="text-white/75 hover:text-white">
+                  {label}
+                </Link>
+              </li>
+            ))}
+          </ul>
+          <ul className="space-y-3">
+            <li>
+              <Link href={GITHUB_URL} target="_blank" className="text-white/75 hover:text-white">
+                GitHub
+              </Link>
+            </li>
+            <li>
+              <Link href={NPM_URL} target="_blank" className="text-white/75 hover:text-white">
+                npm
+              </Link>
+            </li>
+          </ul>
         </div>
-
-        {/* RIGHT CONTENT (Space-y-4 kept verbatim) */}
-        <div className="relative animate-in space-y-4 delay-200 duration-1000 slide-in-from-right-5 fade-in">
-          {/* Ambient Glow behind Terminal (Kept exact color, added smooth breathing pulse) */}
-          <div className="absolute top-1/2 left-1/2 -z-10 h-3/4 w-3/4 -translate-x-1/2 -translate-y-1/2 rounded-full bg-foreground/10 blur-[80px]" />
-
-          {/* HOST CARD (Blur and background kept verbatim, added smooth lift on hover) */}
-          <Card className="border-border/50 bg-background/40 shadow-xl backdrop-blur-md transition-all duration-300 hover:-translate-y-1 hover:shadow-2xl">
-            <CardHeader className="border-b border-border/50">
-              <div className="flex items-center gap-2 text-xs tracking-[0.25em] text-muted-foreground uppercase">
-                <Terminal className="h-4 w-4" /> Host a Session
-              </div>
-            </CardHeader>
-
-            <CardContent className="space-y-4">
-              <p className="text-sm leading-relaxed text-muted-foreground">
-                Requires{" "}
-                <Link
-                  href="https://nodejs.org/en/download"
-                  target="_blank"
-                  className="text-foreground underline decoration-border underline-offset-4 transition-colors hover:decoration-foreground"
-                >
-                  Node.js
-                </Link>{" "}
-                to be installed on the host machine.
-              </p>
-
-              <div className="space-y-2">
-                <div className="text-[11px] tracking-[0.25em] text-muted-foreground uppercase">Install Globally</div>
-                {/* Reduced py-3 to py-2 kept verbatim, added group scale animation on the icon inside */}
-                <div className="group flex items-center justify-between border border-border/50 bg-muted/20 px-4 py-2 text-sm transition-colors hover:bg-muted/30">
-                  <code className="font-mono text-foreground/90">npm i -g @rudresh-11/termirror@latest</code>
-                  <button
-                    onClick={() => copyText("npm i -g @rudresh-11/termirror@latest", "install")}
-                    className="flex items-center gap-2 text-xs tracking-[0.18em] text-muted-foreground uppercase transition-colors hover:text-foreground"
-                  >
-                    {copied === "install" ? (
-                      <Check className="h-4 w-4 animate-in text-green-500 zoom-in" />
-                    ) : (
-                      <Copy className="h-4 w-4 opacity-40 transition-all duration-300 group-hover:scale-110 group-hover:opacity-100" />
-                    )}
-                  </button>
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                <div className="text-[11px] tracking-[0.25em] text-muted-foreground uppercase">Start Session</div>
-                <div className="group flex items-center justify-between border border-border/50 bg-muted/20 px-4 py-2 text-sm transition-colors hover:bg-muted/30">
-                  <code className="font-mono text-foreground/90">termirror</code>
-                  <button
-                    onClick={() => copyText("termirror", "run")}
-                    className="flex items-center gap-2 text-xs tracking-[0.18em] text-muted-foreground uppercase transition-colors hover:text-foreground"
-                  >
-                    {copied === "run" ? (
-                      <Check className="h-4 w-4 animate-in text-green-500 zoom-in" />
-                    ) : (
-                      <Copy className="h-4 w-4 opacity-40 transition-all duration-300 group-hover:scale-110 group-hover:opacity-100" />
-                    )}
-                  </button>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-
-          {/* TERMINAL MOCK (Rounded-3xl, bg color, content kept exactly as you manually set them) */}
-          <Card className="relative overflow-hidden rounded-3xl border-border/60 bg-background/50 p-0 shadow-2xl ring-1 ring-white/5 transition-transform duration-300 hover:border-border">
-            {/* Added dynamic scanlines that appear slightly on hover */}
-            <div className="pointer-events-none absolute inset-0 z-10 bg-[linear-gradient(rgba(255,255,255,0)_50%,rgba(0,0,0,0.1)_50%)] bg-size-[100%_4px] opacity-20 mix-blend-overlay transition-opacity duration-300 group-hover:opacity-30" />
-
-            <div className="relative z-0 flex items-center gap-2 border-b border-white/10 bg-white/5 px-4 py-2.5">
-              <div className="h-2.5 w-2.5 rounded-full bg-red-500/80 shadow-[0_0_5px_rgba(239,68,68,0.5)]" />
-              <div className="h-2.5 w-2.5 rounded-full bg-yellow-500/80 shadow-[0_0_5px_rgba(234,179,8,0.5)]" />
-              <div className="h-2.5 w-2.5 rounded-full bg-green-500/80 shadow-[0_0_5px_rgba(34,197,94,0.5)]" />
-              <div className="ml-2 font-mono text-[10px] text-muted-foreground/50">zsh</div>
-            </div>
-
-            <div className="relative z-0 space-y-1.5 p-4 pt-0 font-mono text-[13px] leading-relaxed text-gray-300">
-              <div>
-                <span className="font-semibold text-green-400">guest@terminal:~$</span>{" "}
-                <span className="text-gray-100">termirror</span>
-              </div>
-              <div className="text-gray-500">[info] Initializing PTY layer...</div>
-              <div className="text-gray-500">[info] Connected to relay node-1</div>
-              <div className="font-semibold text-green-400/90 drop-shadow-[0_0_2px_rgba(74,222,128,0.4)]">
-                [ok] Streaming active at room: 48F-A29
-              </div>
-              <div className="pt-2">
-                <span className="font-semibold text-blue-400">master</span>{" "}
-                <span className="text-gray-100">git status</span>
-              </div>
-              <div className="text-gray-400"># On branch master</div>
-              <div className="text-gray-400"># Your branch is up to date with &apos;origin/master&apos;.</div>
-              <div className="mt-1 flex items-center">
-                <span className="mr-2 font-semibold text-green-400">guest@terminal:~$</span>
-                {/* Keeping the specific pulse you added, just making it slightly smoother */}
-                <div className="h-3.5 w-2 animate-pulse bg-gray-400 shadow-[0_0_8px_rgba(156,163,175,0.5)] transition-opacity duration-300" />
-              </div>
-            </div>
-          </Card>
-
-          {/* STATS (Paddings and sizes kept exactly as you manually set them) */}
-          <div className="grid grid-cols-2 border border-border/50 bg-background/40 backdrop-blur-md">
-            <div className="group border-r border-border/50 p-4 transition-colors hover:bg-muted/10">
-              <div className="mb-1 flex items-center gap-2 text-[11px] tracking-[0.25em] text-muted-foreground uppercase">
-                <div className="h-1.5 w-1.5 rounded-full bg-blue-500 transition-shadow duration-300 group-hover:shadow-[0_0_8px_rgba(59,130,246,0.6)]" />{" "}
-                Global Uplink
-              </div>
-              <div className="text-2xl font-light tracking-tight transition-transform duration-300 group-hover:scale-105 md:text-3xl">
-                1.2 Gbps
-              </div>
-            </div>
-            <div className="group p-4 transition-colors hover:bg-muted/10">
-              <div className="mb-1 flex items-center gap-2 text-[11px] tracking-[0.25em] text-muted-foreground uppercase">
-                <div className="h-1.5 w-1.5 rounded-full bg-purple-500 transition-shadow duration-300 group-hover:shadow-[0_0_8px_rgba(168,85,247,0.6)]" />{" "}
-                Relay Nodes
-              </div>
-              <div className="text-2xl font-light tracking-tight transition-transform duration-300 group-hover:scale-105 md:text-3xl">
-                42 <span className="text-sm text-muted-foreground">Active</span>
-              </div>
-            </div>
+        <div className="mx-auto w-full max-w-7xl">
+          <p className="text-sm text-white/75">© 2026 Terminal Share</p>
+          <div
+            className="pb-[0.08em] text-center text-[13vw] leading-none font-semibold tracking-[-0.06em] whitespace-nowrap text-white/90"
+            aria-hidden
+          >
+            terminal.share
           </div>
-        </div>
-      </section>
-
-      {/* STRIP */}
-      <div className="relative z-10 border-y border-border/50 bg-background/80 backdrop-blur-md">
-        <div className="mx-auto flex max-w-7xl items-center justify-between px-6 py-4 text-[11px] tracking-[0.2em] text-muted-foreground uppercase">
-          <div className="flex items-center gap-3">
-            <Terminal className="h-4 w-4 text-foreground/70" />
-            <span>Pipes via Node-PTY & xterm.js</span>
-          </div>
-          <div className="flex items-center gap-3">
-            <span className="relative flex h-2.5 w-2.5">
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-green-400 opacity-75"></span>
-              <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-green-500 shadow-[0_0_8px_rgba(34,197,94,0.4)]"></span>
-            </span>
-            <span className="text-foreground/80">Live — Latency &lt;14ms avg</span>
-          </div>
-        </div>
-      </div>
-
-      {/* HOW IT WORKS */}
-      <section
-        id="how-it-works"
-        className="relative z-10 mx-auto max-w-7xl animate-in px-6 py-32 duration-1000 fade-in"
-      >
-        <div className="mb-6 text-xs tracking-[0.3em] text-muted-foreground uppercase">{"// How it Works"}</div>
-
-        <h2 className="max-w-2xl text-4xl leading-tight font-light md:text-6xl">
-          Three steps to
-          <br />
-          <span className="bg-linear-to-r from-foreground to-foreground/50 bg-clip-text font-semibold text-transparent">
-            real-time collaboration.
-          </span>
-        </h2>
-
-        {/* Backdrop-sm and borders kept verbatim, added smoother lift and scale to children */}
-        <div className="mt-20 grid border border-border/50 bg-background/20 backdrop-blur-sm transition-all duration-500 hover:shadow-2xl md:grid-cols-3">
-          {[
-            {
-              step: "Step 01",
-              title: "Run the Agent",
-              desc: "Start the agent on your host machine. It will generate a unique 6-digit session code securely.",
-              icon: Terminal,
-            },
-            {
-              step: "Step 02",
-              title: "Share the Code",
-              desc: "Give that 6-digit code to your collaborator or enter it here directly on the website interface.",
-              icon: ArrowRight,
-            },
-            {
-              step: "Step 03",
-              title: "Real-time Mirroring",
-              desc: "The collaborator sees your terminal output and can seamlessly send keystrokes back in real-time.",
-              icon: Monitor,
-            },
-          ].map((item, index) => (
-            <div
-              key={item.title}
-              className={`group p-10 transition-all duration-300 hover:bg-muted/10 ${
-                index !== 2 ? "border-b border-border/50 md:border-r md:border-b-0" : ""
-              }`}
-            >
-              {/* Scale icon and change border on group hover */}
-              <div className="mb-8 inline-flex h-12 w-12 items-center justify-center border border-border/50 bg-background transition-all duration-300 group-hover:scale-110 group-hover:border-foreground/30">
-                <item.icon className="h-5 w-5 text-muted-foreground transition-colors duration-300 group-hover:text-foreground" />
-              </div>
-
-              <div className="mb-4 text-[11px] tracking-[0.25em] text-muted-foreground uppercase">{item.step}</div>
-
-              <h3 className="mb-4 text-xl font-medium">{item.title}</h3>
-
-              <p className="text-sm leading-relaxed text-muted-foreground">{item.desc}</p>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      {/* FOOTER */}
-      <footer className="relative z-10 border-t border-border/50 bg-background/80 backdrop-blur-md">
-        <div className="mx-auto flex max-w-7xl flex-col gap-6 px-6 py-10 text-xs tracking-[0.18em] text-muted-foreground uppercase md:flex-row md:items-center md:justify-between">
-          <div className="flex flex-wrap gap-x-8 gap-y-4">
-            <Link href="#" className="transition-colors hover:scale-105 hover:text-foreground">
-              Privacy Policy
-            </Link>
-            <Link href="#" className="transition-colors hover:scale-105 hover:text-foreground">
-              Terms of Service
-            </Link>
-            <Link href="#" className="transition-colors hover:scale-105 hover:text-foreground">
-              Contact
-            </Link>
-          </div>
-          <div className="text-muted-foreground/60">© 2026 Terminal Share / Terminal Protocol Labs</div>
         </div>
       </footer>
-    </main>
+    </div>
   )
 }

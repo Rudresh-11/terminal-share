@@ -127,3 +127,44 @@
     @apply font-sans;
     }
 }
+
+/* Landing page demo. --tilt runs 1 (angled) to 0 (flat) and is driven by scroll in
+   product-demo.tsx; without JS or with reduced motion it simply stays angled. */
+.demo-stage {
+  --tilt: 1;
+  perspective: 1700px;
+  perspective-origin: 50% 0%;
+}
+
+.demo-rotor {
+  transform-style: preserve-3d;
+  transform-origin: 50% 0%;
+  transform: rotateX(calc(var(--tilt) * 14deg)) rotateY(calc(var(--tilt) * 6deg)) rotateZ(calc(var(--tilt) * -2deg));
+}
+
+@media (min-width: 768px) {
+  .demo-rotor {
+    transform: rotateX(calc(var(--tilt) * 36deg)) rotateY(calc(var(--tilt) * 16deg)) rotateZ(calc(var(--tilt) * -10deg));
+  }
+}
+
+/* The receding grid behind the feature stage and the closing call to action.
+   --travel rolls it toward the viewer. */
+.landing-floor {
+  position: absolute;
+  inset: 52% -60% -40%;
+  transform: perspective(420px) rotateX(68deg);
+  transform-origin: 50% 0%;
+  background-image:
+    linear-gradient(to right, rgb(96 130 255 / 0.38) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(96 130 255 / 0.38) 1px, transparent 1px);
+  background-size: 72px 72px;
+  background-position: 50% calc(var(--travel, 0) * 288px);
+  mask-image: linear-gradient(to bottom, transparent, black 45%);
+}
+
+.landing-footer {
+  background:
+    radial-gradient(ellipse 70% 90% at 12% 0%, oklch(0.42 0.2 265), transparent 70%),
+    radial-gradient(ellipse 60% 80% at 95% 100%, oklch(0.45 0.13 155), transparent 70%), oklch(0.16 0.04 265);
+}
