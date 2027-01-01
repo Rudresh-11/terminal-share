@@ -34,6 +34,10 @@ const DEFAULT_COLOR = "#22c55e";
 // viewer count to zero for a second, and that must not kill the host's session.
 const EMPTY_SESSION_TIMEOUT_MS = Number(process.env.EMPTY_SESSION_TIMEOUT_MS || 60000);
 
+// How long a session outlives its host's connection, so a brief network drop on the
+// host's side does not end it for every viewer.
+const HOST_GRACE_MS = Number(process.env.HOST_GRACE_MS || 30000);
+
 // Ceilings on what one relay will hold, so a flood of sessions or viewers is refused
 // instead of exhausting memory.
 const MAX_SESSIONS = Number(process.env.MAX_SESSIONS || 2000);
@@ -135,10 +139,34 @@ function scheduleEmptyTimeout(sessionId, session) {
 
     console.log(`Session idle with no viewers, ending: ${sessionId}`);
 
-    io.to(session.agentSocketId).emit("force-stop");
-    io.to(sessionId).emit("session-ended");
-    activeSessions.delete(sessionId);
+    emitToAgent(session, "force-stop");
+    endSession(sessionId, session);
   }, EMPTY_SESSION_TIMEOUT_MS);
+}
+
+// Sent to the agent's socket alone, never the room: input can hold a password somebody is
+// typing, and the other viewers have no business receiving it.
+function emitToAgent(session, event, ...args) {
+  if (session.agentSocketId) io.to(session.agentSocketId).emit(event, ...args);
+}
+
+function endSession(sessionId, session) {
+  cancelEmptyTimer(session);
+  clearTimeout(session.hostTimer);
+  activeSessions.delete(sessionId);
+  io.to(sessionId).emit("session-ended");
+}
+
+// The agent's connection dropped without it saying goodbye. It may be back in a moment.
+function scheduleHostTimeout(sessionId, session) {
+  clearTimeout(session.hostTimer);
+
+  session.hostTimer = setTimeout(() => {
+    if (activeSessions.get(sessionId) !== session || session.agentSocketId) return;
+
+    console.log(`Host did not return, ending: ${sessionId}`);
+    endSession(sessionId, session);
+  }, HOST_GRACE_MS);
 }
 
 function safeEqual(a, b) {
@@ -154,6 +182,14 @@ function safeEqual(a, b) {
 function isAuthorized(session, token) {
   if (!session.token) return true;
   return safeEqual(session.token, token || "");
+}
+
+// The access key is in every viewer's link, so it cannot prove who the host is. Agents
+// register a second secret that is never shared; without this check any viewer could
+// re-register the session as its host. Older agents send none and fall back to the key.
+function isHost(session, token, hostSecret) {
+  if (session.hostSecret) return safeEqual(session.hostSecret, hostSecret);
+  return isAuthorized(session, token);
 }
 
 // Both events accept either the legacy bare-string payload or { sessionId, token }.
@@ -263,6 +299,8 @@ io.on("connection", (socket) => {
   on("register-session", (payload) => {
     const { sessionId, token } = readSessionPayload(payload);
     const readOnly = typeof payload === "object" && payload ? Boolean(payload.readOnly) : false;
+    const secret = payload?.hostSecret;
+    const hostSecret = typeof secret === "string" && secret && secret.length <= MAX_TOKEN_LENGTH ? secret : null;
 
     if (!/^\d{6}$/.test(sessionId || "")) return;
 
@@ -272,16 +310,21 @@ io.on("connection", (socket) => {
     const existing = activeSessions.get(sessionId);
 
     if (existing) {
-      // Only the agent holding the session's key may reclaim the code — otherwise
+      // Only the agent that opened the session may reclaim the code — otherwise
       // a second agent could register over a live session and take its viewers.
-      if (!isAuthorized(existing, token)) {
+      if (!isHost(existing, token, hostSecret)) {
         socket.emit("register-rejected", { reason: "code_in_use" });
         console.log(`Registration rejected (code in use): ${sessionId}`);
         return;
       }
       // Same agent reconnecting: keep its viewers and scrollback.
+      const previous = existing.agentSocketId;
       existing.agentSocketId = socket.id;
       existing.readOnly = readOnly;
+      clearTimeout(existing.hostTimer);
+
+      // The old connection can linger half-open for up to 45 s before it times out.
+      if (previous && previous !== socket.id) io.in(previous).socketsLeave(sessionId);
     } else {
       if (activeSessions.size >= MAX_SESSIONS) {
         socket.emit("register-rejected", { reason: "relay_full" });
@@ -291,7 +334,10 @@ io.on("connection", (socket) => {
       activeSessions.set(sessionId, {
         agentSocketId: socket.id,
         token,
+        hostSecret,
         readOnly,
+        size: null, // { cols, rows } of the shared shell, once known
+        hostTimer: null,
         createdAt: Date.now(),
         viewers: 0,
         history: [],
@@ -309,6 +355,14 @@ io.on("connection", (socket) => {
     socket.role = "agent";
 
     socket.emit("session-registered", { sessionId, protected: Boolean(token), readOnly });
+
+    if (existing) {
+      socket.to(sessionId).emit("host-status", { online: true });
+      // Catch the agent up on what it missed: somebody may have joined, or resized.
+      if (existing.participants.size > 0) socket.emit("user-connected", { viewers: existing.participants.size });
+      if (existing.size && !readOnly) socket.emit("resize", existing.size);
+    }
+
     console.log(`Session registered: ${sessionId}${token ? " (key required)" : ""}${readOnly ? " (read-only)" : ""}`);
   });
 
@@ -359,6 +413,8 @@ io.on("connection", (socket) => {
     socket.emit("session-joined", {
       status: "success",
       readOnly: Boolean(session.readOnly),
+      size: session.size,
+      hostOnline: Boolean(session.agentSocketId),
     });
 
     // Replay the buffered scrollback before any live output arrives.
@@ -484,22 +540,22 @@ io.on("connection", (socket) => {
     const session = activeSessions.get(sessionId);
     if (!session || isWriteBlocked(session, socket)) return;
 
-    socket.to(sessionId).emit("terminal-input", data);
+    emitToAgent(session, "terminal-input", data);
   });
 
   socket.on("disconnect", () => {
     console.log(`Disconnected: ${socket.id}`);
 
-    // If agent disconnects -> destroy session
+    // The agent dropped without saying goodbye, so hold its session open for a while.
     if (socket.role === "agent" && socket.sessionId) {
       const session = activeSessions.get(socket.sessionId);
 
       // A reconnecting agent may already have re-registered under a new socket.
       if (session && session.agentSocketId === socket.id) {
-        cancelEmptyTimer(session);
-        activeSessions.delete(socket.sessionId);
-        console.log(`Session expired: ${socket.sessionId}`);
-        socket.to(socket.sessionId).emit("session-ended");
+        session.agentSocketId = null;
+        console.log(`Host connection lost, waiting for it: ${socket.sessionId}`);
+        io.to(socket.sessionId).emit("host-status", { online: false });
+        scheduleHostTimeout(socket.sessionId, session);
       }
     }
 
@@ -510,14 +566,21 @@ io.on("connection", (socket) => {
     if (socket.sessionId !== sessionId) return;
 
     const session = activeSessions.get(sessionId);
-    // Resizing reshapes the host's own PTY, so it counts as a write.
-    if (!session || isWriteBlocked(session, socket)) return;
-    if (!isSize(cols, MAX_COLS) || !isSize(rows, MAX_ROWS)) return;
+    if (!session || !isSize(cols, MAX_COLS) || !isSize(rows, MAX_ROWS)) return;
 
-    socket.to(sessionId).emit("resize", {
-      cols,
-      rows,
-    });
+    if (socket.role === "agent") {
+      // The size the shell started at. Once a viewer has chosen one theirs stands, as the
+      // two messages can cross; in a read-only session the host's is the only one.
+      if (session.agentSocketId !== socket.id || (session.size && !session.readOnly)) return;
+    } else {
+      // Resizing reshapes the host's own PTY, so it counts as a write. One shell has one
+      // size: if every viewer could set it, a phone joining would shrink it for everybody.
+      if (isWriteBlocked(session, socket) || socket.id !== controllerId(session)) return;
+      emitToAgent(session, "resize", { cols, rows });
+    }
+
+    session.size = { cols, rows };
+    socket.to(sessionId).emit("terminal-size", session.size);
   });
 
   on("agent-disconnected", (sessionId) => {
@@ -528,10 +591,7 @@ io.on("connection", (socket) => {
 
     console.log(`Agent disconnected: ${sessionId}`);
 
-    cancelEmptyTimer(session);
-    activeSessions.delete(sessionId);
-
-    socket.to(sessionId).emit("session-ended");
+    endSession(sessionId, session);
   });
 
   on("stop-session", (payload) => {
@@ -549,7 +609,10 @@ io.on("connection", (socket) => {
     // Only the viewer holding control may end the session for everyone.
     if (socket.id !== controllerId(session)) return;
 
-    io.to(session.agentSocketId).emit("force-stop");
+    emitToAgent(session, "force-stop");
+
+    // The host is away and cannot be told. Ending the session is all the relay can do.
+    if (!session.agentSocketId) endSession(sessionId, session);
   });
 });
 

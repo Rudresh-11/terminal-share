@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation"
 import { Eye } from "lucide-react"
 import { toast } from "sonner"
 import { socket } from "@/lib/socket"
-import { sendTerminalInput } from "@/lib/terminal-input"
+import { sendTerminalInput, setHostOnline } from "@/lib/terminal-input"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { SidebarTrigger } from "../ui/sidebar"
@@ -17,13 +17,23 @@ import { useSessionPresence } from "@/hooks/use-session-presence"
 const REJOIN_ATTEMPTS = 10
 const REJOIN_DELAY_MS = 1500
 
-export type SessionStatus = "connecting" | "connected" | "invalid" | "key-required"
+const FONT_SIZE = 14
+// Below this, text is unreadable, so a small screen scrolls sideways instead.
+const MIN_FONT_SIZE = 8
+// Long enough to sit out the sidebar's slide, so the shell is resized once and not per frame.
+const RESIZE_SETTLE_MS = 120
+
+export type SessionStatus = "connecting" | "connected" | "invalid" | "ended" | "key-required"
+
+type TerminalSize = { cols: number; rows: number }
 
 type SessionJoinedPayload = {
   status: string
   reason?: string
   message?: string
   readOnly?: boolean
+  size?: TerminalSize | null
+  hostOnline?: boolean
 }
 
 type Props = {
@@ -45,6 +55,7 @@ export default function TerminalView({ sessionCode, onStatusChange }: Props) {
   const [viewerCount, setViewerCount] = useState(0)
   const [status, setStatus] = useState<SessionStatus>("connecting")
   const [reconnecting, setReconnecting] = useState(false)
+  const [hostAway, setHostAway] = useState(false)
   const [accessKey, setAccessKey] = useState(keyFromLocation)
   const [keyInput, setKeyInput] = useState("")
   const { identity, readOnly, isController, controllerId, selfId } = useSessionPresence()
@@ -89,7 +100,7 @@ export default function TerminalView({ sessionCode, onStatusChange }: Props) {
       const term = new Terminal({
         cursorBlink: true,
         convertEol: true,
-        fontSize: 14,
+        fontSize: FONT_SIZE,
         theme: { background: "#0a0a0a" },
       })
 
@@ -97,12 +108,78 @@ export default function TerminalView({ sessionCode, onStatusChange }: Props) {
       term.loadAddon(fitAddon)
       term.open(container)
 
+      termRef.current = term
+
+      // One shell has one size. The viewer in control sets it from their window; everyone
+      // else draws that same grid, shrunk to fit, so lines wrap identically for all.
+      let inControl = false
+      let sharedSize: TerminalSize | null = null
+
+      // The cursor layer covers exactly the drawn grid, which for most viewers is smaller
+      // (or, when scrolling, larger) than the box around it.
+      const placeCursorLayer = () => {
+        const screen = container.querySelector(".xterm-screen")
+        const box = container.parentElement
+        if (!screen || !box) return
+
+        const grid = screen.getBoundingClientRect()
+        const outer = box.getBoundingClientRect()
+        box.style.setProperty("--grid-left", `${grid.left - outer.left}px`)
+        box.style.setProperty("--grid-top", `${grid.top - outer.top}px`)
+        box.style.setProperty("--grid-width", `${grid.width}px`)
+        box.style.setProperty("--grid-height", `${grid.height}px`)
+      }
+
+      const applySize = () => {
+        if (!term.element) return
+        term.element.style.width = ""
+        term.options.fontSize = FONT_SIZE
+
+        if (inControl || !sharedSize) {
+          fitAddon.fit()
+        } else {
+          const { cols, rows } = sharedSize
+          const fits = () => {
+            const room = fitAddon.proposeDimensions()
+            return !room || (room.cols >= cols && room.rows >= rows)
+          }
+          let size = FONT_SIZE
+          while (size > MIN_FONT_SIZE && !fits()) {
+            size -= 0.5
+            term.options.fontSize = size
+          }
+          term.resize(cols, rows)
+
+          // Still too wide at the smallest size: grow past the box, which then scrolls.
+          const screen = term.element.querySelector(".xterm-screen")
+          if (screen && screen.clientWidth > container.clientWidth) {
+            term.element.style.width = `${screen.clientWidth + 16}px`
+          }
+        }
+        placeCursorLayer()
+      }
+
+      const reportSize = () => {
+        if (!inControl || term.options.disableStdin || !socket.connected) return
+        socket.emit("resize", { sessionId: sessionCode, cols: term.cols, rows: term.rows })
+      }
+
+      const setControl = (id: string | null) => {
+        inControl = Boolean(id) && id === socket.id && !term.options.disableStdin
+        applySize()
+        reportSize()
+      }
+
+      const showHost = (online: boolean) => {
+        setHostOnline(online)
+        setHostAway(!online)
+      }
+
       requestAnimationFrame(() => {
-        fitAddon.fit()
+        if (cancelled) return
+        applySize()
         term.focus()
       })
-
-      termRef.current = term
 
       // True once the first join succeeds, so a later one is known to be a re-join.
       let hasJoined = false
@@ -127,7 +204,14 @@ export default function TerminalView({ sessionCode, onStatusChange }: Props) {
         disconnect: () => {
           if (hasJoined) setReconnecting(true)
         },
-        "session-joined": ({ status, reason, message, readOnly: locked }: SessionJoinedPayload) => {
+        "session-joined": ({
+          status,
+          reason,
+          message,
+          readOnly: locked,
+          size,
+          hostOnline = true,
+        }: SessionJoinedPayload) => {
           if (status === "success") {
             const rejoined = hasJoined
             hasJoined = true
@@ -137,9 +221,12 @@ export default function TerminalView({ sessionCode, onStatusChange }: Props) {
             // xterm swallows keystrokes itself when stdin is disabled, so a read-only
             // viewer cannot even locally echo into a terminal they may not write to.
             term.options.disableStdin = Boolean(locked)
-            // The size reported when the terminal first fitted was sent before the join, if at
-            // all, and the shell may have been resized by others while this viewer was away.
-            if (!locked) socket.emit("resize", { sessionId: sessionCode, cols: term.cols, rows: term.rows })
+            showHost(hostOnline)
+            // Taken before the scrollback arrives, so that it wraps the way it was written.
+            // Who is in control follows in presence-state.
+            inControl = false
+            sharedSize = size ?? null
+            applySize()
             toast.success(
               rejoined
                 ? "Reconnected"
@@ -165,6 +252,13 @@ export default function TerminalView({ sessionCode, onStatusChange }: Props) {
           term.reset()
           term.write(data)
         },
+        "presence-state": ({ controller }: { controller: string | null }) => setControl(controller),
+        "controller-changed": ({ id }: { id: string | null }) => setControl(id),
+        "terminal-size": (size: TerminalSize) => {
+          sharedSize = size
+          if (!inControl) applySize()
+        },
+        "host-status": ({ online }: { online: boolean }) => showHost(online),
         "terminal-output": (data: string) => term.write(data),
         "viewer-count": (count: number) => setViewerCount(count),
         "user-connected": ({ viewers }: { viewers: number }) => toast.info(`New viewer joined (${viewers} viewers)`),
@@ -174,9 +268,10 @@ export default function TerminalView({ sessionCode, onStatusChange }: Props) {
           toast.error("Host disconnected")
           hasJoined = false
           setReconnecting(false)
+          showHost(true)
           // Drop back out of "connected" so the AI sidebar unmounts — there is no
           // longer an agent on the other end to receive its commands.
-          setStatus("invalid")
+          setStatus("ended")
           setTimeout(() => router.push("/"), 1500)
         },
         // One toast, updated in place, rather than a new one for every retry.
@@ -197,17 +292,23 @@ export default function TerminalView({ sessionCode, onStatusChange }: Props) {
         if (term.options.disableStdin) return
         sendTerminalInput(sessionCode, data)
       })
-      term.onResize(({ cols, rows }) => {
-        if (term.options.disableStdin || !socket.connected) return
-        socket.emit("resize", { sessionId: sessionCode, cols, rows })
-      })
+      term.onResize(reportSize)
 
-      const handleResize = () => requestAnimationFrame(() => fitAddon.fit())
-      window.addEventListener("resize", handleResize)
+      // Watches the box rather than the window, which does not change when the sidebar opens.
+      let resizeTimer: ReturnType<typeof setTimeout> | undefined
+      const resizeObserver = new ResizeObserver(() => {
+        clearTimeout(resizeTimer)
+        resizeTimer = setTimeout(applySize, RESIZE_SETTLE_MS)
+      })
+      resizeObserver.observe(container)
+      container.addEventListener("scroll", placeCursorLayer)
 
       // Store cleanup in a way the return can access it
       ;(container as any).__cleanup = () => {
-        window.removeEventListener("resize", handleResize)
+        resizeObserver.disconnect()
+        clearTimeout(resizeTimer)
+        container.removeEventListener("scroll", placeCursorLayer)
+        setHostOnline(true)
         clearTimeout(rejoinTimer)
         socket.emit("leave-session", sessionCode)
         Object.entries(handlers).forEach(([event, handler]) => socket.off(event, handler))
@@ -260,12 +361,16 @@ export default function TerminalView({ sessionCode, onStatusChange }: Props) {
         </div>
       )}
 
-      {/* INVALID SESSION OVERLAY */}
-      {status === "invalid" && (
+      {/* INVALID OR ENDED SESSION OVERLAY */}
+      {(status === "invalid" || status === "ended") && (
         <div className="absolute inset-0 z-50 flex items-center justify-center bg-background">
           <div className="w-full max-w-md space-y-4 border p-8 text-center">
-            <h1 className="text-3xl font-medium">Invalid Session</h1>
-            <p className="text-sm text-muted-foreground">This session does not exist or has expired.</p>
+            <h1 className="text-3xl font-medium">{status === "ended" ? "Session Ended" : "Invalid Session"}</h1>
+            <p className="text-sm text-muted-foreground">
+              {status === "ended"
+                ? "The host stopped sharing or lost connection."
+                : "This session does not exist or has expired."}
+            </p>
             <Button className="w-full" onClick={() => router.push("/")}>
               Back Home
             </Button>
@@ -291,6 +396,11 @@ export default function TerminalView({ sessionCode, onStatusChange }: Props) {
           {reconnecting && (
             <span role="status" className="text-xs text-yellow-500">
               Reconnecting…
+            </span>
+          )}
+          {hostAway && !reconnecting && (
+            <span role="status" className="text-xs text-yellow-500">
+              Host lost connection, waiting…
             </span>
           )}
           {readOnly && (
@@ -338,8 +448,8 @@ export default function TerminalView({ sessionCode, onStatusChange }: Props) {
       </div>
 
       {/* Relative so the cursor layer overlays the terminal box, and only the terminal box */}
-      <div className="relative h-full w-full">
-        <div ref={terminalRef} className="h-full w-full" />
+      <div className="relative min-h-0 w-full flex-1 overflow-hidden">
+        <div ref={terminalRef} className="h-full w-full overflow-x-auto overflow-y-hidden" />
         {status === "connected" && <CursorLayer />}
       </div>
     </div>

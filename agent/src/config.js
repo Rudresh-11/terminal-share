@@ -1,4 +1,5 @@
 const os = require("os");
+const crypto = require("crypto");
 const { customAlphabet } = require("nanoid");
 
 const nanoid = customAlphabet("1234567890", 6);
@@ -69,4 +70,7 @@ module.exports = {
   shell: os.platform() === "win32" ? "powershell.exe" : process.env.SHELL || "bash",
   sessionId: nanoid(),
   sessionKey: nanoidKey(),
+  // Proves to the relay that a reconnecting agent is this one. Never printed or shared:
+  // the access key cannot do that job, because every viewer has it.
+  hostSecret: crypto.randomBytes(32).toString("hex"),
 };

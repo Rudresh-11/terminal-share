@@ -8,9 +8,9 @@ import { useSessionPresence } from "@/hooks/use-session-presence"
  * Draws every other viewer's pointer over the terminal, and broadcasts this
  * viewer's own pointer while it is inside the same box.
  *
- * Positions travel as fractions of the box (0..1) rather than pixels, so a cursor
- * sitting on a particular line of output lands in roughly the same place for
- * someone whose window is a different size.
+ * Positions travel as fractions of the character grid (0..1) rather than pixels. Every
+ * viewer draws the same grid, so a cursor on a particular word lands on that word for
+ * someone whose window is a different size. terminal-view.tsx sets the --grid-* values.
  */
 export default function CursorLayer() {
   const { cursors, participants, sendCursor } = useSessionPresence()
@@ -24,7 +24,7 @@ export default function CursorLayer() {
     // The layer itself is pointer-events:none, so the listener goes on the box it
     // covers — otherwise it would swallow clicks meant for the terminal.
     const handleMove = (event: MouseEvent) => {
-      const rect = host.getBoundingClientRect()
+      const rect = layer.getBoundingClientRect()
       if (rect.width === 0 || rect.height === 0) return
 
       sendCursor((event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height)
@@ -35,7 +35,16 @@ export default function CursorLayer() {
   }, [sendCursor])
 
   return (
-    <div ref={layerRef} className="pointer-events-none absolute inset-0 z-40 overflow-hidden">
+    <div
+      ref={layerRef}
+      className="pointer-events-none absolute z-40 overflow-hidden"
+      style={{
+        left: "var(--grid-left, 0px)",
+        top: "var(--grid-top, 0px)",
+        width: "var(--grid-width, 100%)",
+        height: "var(--grid-height, 100%)",
+      }}
+    >
       {cursors.map((cursor) => {
         const participant = participants.find((p) => p.id === cursor.id)
         if (!participant) return null

@@ -22,6 +22,7 @@ function connect(options) {
     state.socket.emit("register-session", {
       sessionId: config.sessionId,
       token: config.sessionKey,
+      hostSecret: config.hostSecret,
       readOnly: Boolean(options && options.readOnly),
     });
 
@@ -29,8 +30,16 @@ function connect(options) {
     terminal.log("debug", `socket transport: ${state.socket.io.engine.transport.name}`, options);
   });
 
+  // Output and size are only accepted from a registered agent, so they wait for this.
+  state.socket.on("session-registered", () => {
+    state.registered = true;
+    pty.reportSize();
+    pty.flushOutput();
+  });
+
   state.socket.on("disconnect", (reason) => {
     state.connected = false;
+    state.registered = false;
     terminal.renderHeader(options);
     terminal.log("warn", `relay disconnected — ${reason}`, options);
   });
