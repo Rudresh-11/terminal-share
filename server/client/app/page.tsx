@@ -12,6 +12,7 @@ import FeatureStage from "@/components/landing/feature-stage"
 import Floor from "@/components/landing/floor"
 import KeystrokePath from "@/components/landing/keystroke-path"
 import ProductDemo from "@/components/landing/product-demo"
+import ShellField from "@/components/landing/shell-field"
 import SiteNav from "@/components/landing/site-nav"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -102,46 +103,42 @@ export default function Page() {
       <main className="relative z-10 overflow-x-clip bg-background">
         <SiteNav />
 
-        <section className="mx-auto grid max-w-7xl gap-8 px-6 pt-14 pb-12 lg:grid-cols-[1.35fr_1fr] lg:items-end lg:gap-16 lg:pt-20">
-          <h1 className="text-5xl leading-[1.02] font-medium tracking-[-0.045em] text-balance sm:text-6xl lg:text-[5.25rem]">
+        {/* Just short of a full screen, so the top of the demo shows and invites the scroll */}
+        <section className="relative flex min-h-[calc(80svh-4rem)] flex-col items-center justify-center px-6 py-20 text-center">
+          <ShellField />
+          <h1 className="relative max-w-5xl text-5xl leading-[1.02] font-medium tracking-[-0.045em] text-balance sm:text-7xl lg:text-8xl">
             Your terminal, live in their browser.
           </h1>
 
-          <div>
-            <p className="max-w-md leading-relaxed text-muted-foreground">
-              Run one command and send the link. Teammates watch your shell, type into it, and fix the problem with you.
-            </p>
-
-            <form id="join" onSubmit={joinSession} className="mt-6 max-w-md scroll-mt-40">
-              <label htmlFor="session-code" className="text-sm font-medium">
-                Join a session
-              </label>
-              <div className="mt-2 flex">
-                <Input
-                  id="session-code"
-                  value={sessionCode}
-                  onChange={(e) => {
-                    setSessionCode(e.target.value)
-                    setJoinError(false)
-                  }}
-                  placeholder="Link or 6-digit code"
-                  maxLength={300}
-                  autoComplete="off"
-                  aria-invalid={joinError}
-                  aria-describedby={joinError ? "session-code-error" : undefined}
-                  className="h-12 border-r-0 px-4"
-                />
-                <Button type="submit" className="h-12 px-6">
-                  Join session
-                </Button>
-              </div>
-              {joinError && (
-                <p id="session-code-error" role="alert" className="mt-2 text-sm text-destructive">
-                  That isn&apos;t a session link or a 6-digit code. Copy it again from the host&apos;s terminal.
-                </p>
-              )}
-            </form>
-          </div>
+          <form id="join" onSubmit={joinSession} className="relative mt-10 w-full max-w-lg scroll-mt-40 md:mt-12">
+            <label htmlFor="session-code" className="sr-only">
+              Join a session
+            </label>
+            <div className="flex">
+              <Input
+                id="session-code"
+                value={sessionCode}
+                onChange={(e) => {
+                  setSessionCode(e.target.value)
+                  setJoinError(false)
+                }}
+                placeholder="Link or 6-digit code"
+                maxLength={300}
+                autoComplete="off"
+                aria-invalid={joinError}
+                aria-describedby={joinError ? "session-code-error" : undefined}
+                className="h-14 border-r-0 bg-card px-5 dark:bg-card"
+              />
+              <Button type="submit" className="h-14 px-7">
+                Join session
+              </Button>
+            </div>
+            {joinError && (
+              <p id="session-code-error" role="alert" className="mt-3 text-sm text-destructive">
+                That isn&apos;t a session link or a 6-digit code. Copy it again from the host&apos;s terminal.
+              </p>
+            )}
+          </form>
         </section>
 
         <section aria-label="Product demo" className="relative mx-auto max-w-7xl px-6 pb-20">

@@ -129,7 +129,7 @@ export default function ProductDemo() {
         if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) setElapsed(END_MS)
         else setRunning(true)
       },
-      { threshold: 0.15 }
+      { threshold: 0.4 }
     )
 
     observer.observe(stage)
@@ -151,8 +151,10 @@ export default function ProductDemo() {
       if (!stage || reducedMotion) return
 
       const top = stage.getBoundingClientRect().top + window.scrollY
-      const travel = Math.max(1, top - (window.innerHeight - stage.offsetHeight) / 2)
-      const progress = Math.min(1, Math.max(0, window.scrollY / travel))
+      // Stays fully tilted until the window is well on screen, and is flat once centered.
+      const start = Math.max(0, top - window.innerHeight * 0.6)
+      const end = Math.max(start + 1, top - (window.innerHeight - stage.offsetHeight) / 2)
+      const progress = Math.min(1, Math.max(0, (window.scrollY - start) / (end - start)))
       stage.style.setProperty("--tilt", String(1 - progress))
     }, [reducedMotion])
   )
