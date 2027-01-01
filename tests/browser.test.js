@@ -1,0 +1,182 @@
+import assert from "node:assert/strict"
+import path from "node:path"
+import { after, before, test } from "node:test"
+import { chromium } from "playwright-core"
+
+import { ROOT, printTwo, printWidth, run, startAgent, startProxy, startRelay, until } from "./helpers.js"
+
+// The relay's address is baked in when the website is built, so it is fixed here. Build with
+// NEXT_PUBLIC_SOCKET_URL=http://localhost:3901 first.
+const RELAY_PORT = 3901
+const SITE_PORT = 3900
+const SITE = `http://localhost:${SITE_PORT}`
+const CLIENT = process.env.CLIENT_DIR || path.join(ROOT, "server/client")
+
+const cleanup = []
+const suite = { after: (fn) => cleanup.unshift(fn) }
+let browser
+let proxy
+
+before(async () => {
+  const relay = await startRelay(suite)
+  proxy = await startProxy(suite, relay.port, RELAY_PORT)
+  const next = path.join(CLIENT, "node_modules/next/dist/bin/next")
+  const site = run(suite, [next, "start", "-p", String(SITE_PORT)], { cwd: CLIENT })
+  await until(() => fetch(SITE).catch(() => null), "the website to start", 30000).catch((error) => {
+    throw new Error(`${error.message}\n${site.output}`)
+  })
+  browser = await chromium.launch({ channel: "chrome" })
+  suite.after(() => browser.close())
+})
+
+after(async () => {
+  for (const fn of cleanup) await fn()
+})
+
+async function openPage(t, url, viewport = { width: 1280, height: 760 }, prepare = undefined) {
+  const context = await browser.newContext({ viewport })
+  t.after(() => context.close())
+  const page = await context.newPage()
+  page.errors = []
+  page.on("pageerror", (error) => page.errors.push(error.message))
+  page.on("console", (message) => {
+    if (/Content Security Policy|Hydration/i.test(message.text())) page.errors.push(message.text())
+  })
+  await prepare?.(page)
+  await page.goto(url)
+  return page
+}
+
+const share = (t, args = []) => startAgent(t, proxy.url, ["--frontend", SITE, ...args])
+const screen = (page) => page.locator(".xterm-rows").innerText()
+const typed = (page) => page.getByRole("button", { name: /^Leave/ }).waitFor()
+
+async function command(page, text) {
+  await page.locator(".xterm-helper-textarea").focus()
+  await page.keyboard.type(text)
+  await page.keyboard.press("Enter")
+}
+
+const shows = (page, pattern) =>
+  until(async () => (await screen(page)).match(pattern), `${pattern} on screen`, 20000)
+
+test("the homepage, share preview and not-found page work", async (t) => {
+  const page = await openPage(t, SITE)
+  assert.match(await page.title(), /^Terminal Share/)
+  assert.ok(await page.locator('meta[property="og:image"]').getAttribute("content"))
+  assert.equal((await fetch(`${SITE}/opengraph-image`)).headers.get("content-type"), "image/png")
+
+  const missing = await fetch(`${SITE}/session/12`)
+  assert.equal(missing.status, 404)
+  assert.equal(missing.headers.get("x-frame-options"), "DENY")
+  assert.deepEqual(page.errors, [])
+})
+
+test("a link without its key asks for the key, then opens the terminal", async (t) => {
+  const { link, key } = await share(t)
+  const page = await openPage(t, link.split("#")[0])
+  await page.getByPlaceholder("access key").fill(key)
+  await page.getByRole("button", { name: "Join Session" }).click()
+  await typed(page)
+  await command(page, printTwo("typed"))
+  await shows(page, /typed2/)
+  assert.deepEqual(page.errors, [])
+})
+
+test("the terminal follows its window, and a phone sees the same grid", async (t) => {
+  const { link } = await share(t)
+  const desktop = await openPage(t, link)
+  await typed(desktop)
+  await command(desktop, printWidth("A"))
+  const narrow = Number((await shows(desktop, /A(\d+)/))[1])
+
+  await desktop.getByRole("button", { name: "Toggle Sidebar" }).first().click()
+  await until(async () => {
+    const grid = await desktop.locator(".xterm-screen").boundingBox()
+    return grid.width > 1200
+  }, "the terminal to fill the space")
+  await command(desktop, printWidth("B"))
+  const wide = Number((await shows(desktop, /B(\d+)/))[1])
+  assert.ok(wide > narrow + 20, `${narrow} then ${wide} columns`)
+
+  const phone = await openPage(t, link, { width: 375, height: 700 })
+  await shows(phone, /B\d+/)
+  await command(desktop, printWidth("C"))
+  assert.equal(Number((await shows(phone, /C(\d+)/))[1]), wide)
+  assert.equal(await phone.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0)
+  assert.deepEqual([...desktop.errors, ...phone.errors], [])
+})
+
+test("a viewer reconnects, and nothing typed while offline runs later", async (t) => {
+  const { link } = await share(t)
+  const page = await openPage(t, link)
+  await typed(page)
+  await command(page, printTwo("before"))
+  await shows(page, /before2/)
+
+  proxy.cut()
+  await page.getByText("Reconnecting…").waitFor()
+  await command(page, printTwo("ghost"))
+  proxy.restore()
+  await page.getByText("Reconnecting…").waitFor({ state: "detached", timeout: 30000 })
+  await page.getByText("Host lost connection").waitFor({ state: "detached", timeout: 30000 })
+
+  await command(page, printTwo("after"))
+  await shows(page, /after2/)
+  assert.doesNotMatch(await screen(page), /ghost/)
+  assert.match(await screen(page), /before2/)
+})
+
+const answer = JSON.stringify({ response: "Prints a word.", command: printTwo("executed") })
+const PROVIDERS = {
+  OpenAI: {
+    host: "api.openai.com",
+    models: { data: [{ id: "gpt-test", created: 1 }] },
+    reply: { output: [{ type: "message", content: [{ type: "output_text", text: answer }] }] },
+  },
+  Claude: {
+    host: "api.anthropic.com",
+    models: { data: [{ id: "claude-test", display_name: "Claude Test" }] },
+    reply: { stop_reason: "end_turn", content: [{ type: "thinking" }, { type: "text", text: answer }] },
+  },
+  Gemini: {
+    host: "generativelanguage.googleapis.com",
+    models: { models: [{ name: "models/gemini-test", supportedGenerationMethods: ["generateContent"] }] },
+    reply: { candidates: [{ content: { parts: [{ text: "```json\n" + answer + "\n```" }] } }] },
+  },
+}
+
+for (const [name, provider] of Object.entries(PROVIDERS)) {
+  test(`${name} answers are shown, and Execute runs them`, async (t) => {
+    const { link } = await share(t)
+    const requests = []
+    // Answered at the network layer, so the site's own security policy still applies.
+    const page = await openPage(t, link, undefined, (page) =>
+      page.route(`https://${provider.host}/**`, (route) => {
+        requests.push(route.request())
+        const json = route.request().method() === "GET" ? provider.models : provider.reply
+        return route.fulfill({ json, headers: { "access-control-allow-origin": "*", "access-control-allow-headers": "*, authorization" } })
+      })
+    )
+    await typed(page)
+    await shows(page, /\S/)
+
+    await page.getByRole("button", { name: "AI settings" }).click()
+    const dialog = page.getByRole("dialog", { name: "AI settings" })
+    await dialog.getByRole("button", { name }).click()
+    await dialog.getByLabel(`${name} API key`).fill("a-key")
+    await dialog.getByRole("button", { name: "Test connection" }).click()
+    await dialog.getByText("Connected. 1 model available.").waitFor()
+    await dialog.getByRole("button", { name: "Save" }).click()
+    await page.keyboard.press("Escape")
+    await dialog.waitFor({ state: "detached" })
+
+    await page.getByLabel("Describe a command").fill("print a word")
+    await page.getByRole("button", { name: "Ask" }).click()
+    await page.getByRole("button", { name: "Execute" }).click()
+    await shows(page, /executed2/)
+
+    assert.ok(requests.some((request) => request.method() === "POST" && /The terminal runs \w+/.test(request.postData())))
+    assert.deepEqual(page.errors, [])
+  })
+}

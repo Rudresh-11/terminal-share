@@ -45,6 +45,25 @@ cd server/client && npm install && npm run dev
 cd agent && npm install && node agent.js --relay http://localhost:3001
 ```
 
+Or run the relay and website with Docker: `cd server && docker compose up --build`.
+
+## Tests
+
+The tests start the real relay, agent and website, and need Node.js 22. The browser tests also need Google Chrome.
+
+```bash
+# Install once in server/backend, server/client, agent and tests
+cd tests && npm install
+
+npm test               # relay and agent
+
+# Browser tests need the website built against the test relay's address
+cd ../server/client && NEXT_PUBLIC_SOCKET_URL=http://localhost:3901 npm run build
+cd ../../tests && npm run test:browser
+```
+
+They run on GitHub for every push to `main` and every pull request.
+
 ## Host it yourself
 
 Deploy `server/backend` and `server/client` as two Node.js services, then point the agent at them:
@@ -53,7 +72,7 @@ Deploy `server/backend` and `server/client` as two Node.js services, then point 
 termirror --relay https://relay.example.com --frontend https://share.example.com
 ```
 
-The relay keeps sessions in memory, so run a single instance of it.
+The relay keeps sessions in memory, so run a single instance of it. With Docker, set `RELAY_URL` and `SITE_URL` to your public addresses before building.
 
 | Variable | Where | Default | What it does |
 | --- | --- | --- | --- |

@@ -1,28 +1,16 @@
-version: '3.8'
-
 services:
-  server:
-    build:
-      context: ./backend
+  relay:
+    build: ./backend
     ports:
       - "3001:3001"
-    environment:
-      - NODE_ENV=production
-    networks:
-      - terminal-share
+    restart: unless-stopped
 
-  client:
+  website:
     build:
       context: ./client
+      args:
+        NEXT_PUBLIC_SOCKET_URL: ${RELAY_URL:-http://localhost:3001}
+        NEXT_PUBLIC_SITE_URL: ${SITE_URL:-http://localhost:3000}
     ports:
       - "3000:3000"
-    depends_on:
-      - server
-    environment:
-      - NEXT_PUBLIC_SOCKET_URL=http://server:3001
-    networks:
-      - terminal-share
-
-networks:
-  terminal-share:
-    driver: bridge
+    restart: unless-stopped

@@ -1,0 +1,14 @@
+{
+  "name": "terminal-share-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test relay.test.js agent.test.js",
+    "test:browser": "node --test browser.test.js"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.50.0",
+    "socket.io": "^4.8.3",
+    "socket.io-client": "^4.8.3"
+  }
+}

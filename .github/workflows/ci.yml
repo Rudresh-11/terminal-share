@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  relay-and-agent:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: npm ci
+        working-directory: server/backend
+      - run: npm ci
+        working-directory: agent
+      - run: npm ci
+        working-directory: tests
+      - run: npm test
+        working-directory: tests
+
+  website:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      NEXT_TELEMETRY_DISABLED: 1
+      NEXT_PUBLIC_SOCKET_URL: http://localhost:3901
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: npm ci
+        working-directory: server/client
+      - run: npm run lint
+        working-directory: server/client
+      - run: npm run build
+        working-directory: server/client
+      - run: npm run typecheck
+        working-directory: server/client
+      - run: npm ci
+        working-directory: server/backend
+      - run: npm ci
+        working-directory: agent
+      - run: npm ci
+        working-directory: tests
+      - run: npm run test:browser
+        working-directory: tests
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker compose up --build --wait --wait-timeout 120
+        working-directory: server
+      - run: curl --fail --silent --show-error http://localhost:3001/health http://localhost:3000/ > /dev/null
