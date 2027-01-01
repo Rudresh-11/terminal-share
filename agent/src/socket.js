@@ -52,7 +52,8 @@ function connect(options) {
   });
 
   state.socket.on("register-rejected", ({ reason }) => {
-    terminal.log("err", `relay refused this session code (${reason}) — restart to get a new one`, options);
+    const hint = reason === "relay_full" ? "try again in a few minutes" : "restart to get a new one";
+    terminal.log("err", `relay refused this session (${reason}) — ${hint}`, options);
   });
 
   state.socket.on("user-connected", ({ viewers: count }) => {
@@ -69,16 +70,12 @@ function connect(options) {
   });
 
   state.socket.on("terminal-input", (data) => {
-    terminal.log("debug", `input ← socket: ${JSON.stringify(data).slice(0, 40)}`, options);
-    if (state.ptyProcess) {
-      state.ptyProcess.write(data);
-    }
+    terminal.log("debug", `input ← socket: ${String(JSON.stringify(data)).slice(0, 40)}`, options);
+    pty.write(data, options);
   });
 
-  state.socket.on("resize", ({ cols, rows }) => {
-    if (!state.ptyProcess) return;
-    state.ptyProcess.resize(cols, rows);
-    terminal.log("info", `resize → ${cols}×${rows}`, options);
+  state.socket.on("resize", (size) => {
+    pty.resize(size?.cols, size?.rows, options);
   });
 
   state.socket.on("force-stop", () => {

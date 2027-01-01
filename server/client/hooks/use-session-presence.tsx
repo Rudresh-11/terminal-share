@@ -75,6 +75,8 @@ export function SessionPresenceProvider({ sessionCode, children }: { sessionCode
       controller: string | null
     }) => {
       setParticipants(list)
+      // After a reconnect this is a fresh list, and ids in the old cursors are stale.
+      setCursors({})
       setSelfId(you)
       setControllerId(controller ?? null)
     }
@@ -147,7 +149,7 @@ export function SessionPresenceProvider({ sessionCode, children }: { sessionCode
   const sendCursor = useCallback(
     (x: number, y: number) => {
       const now = Date.now()
-      if (now - lastCursorSent.current < CURSOR_INTERVAL_MS) return
+      if (!socket.connected || now - lastCursorSent.current < CURSOR_INTERVAL_MS) return
       lastCursorSent.current = now
       socket.emit("cursor", { sessionId: sessionCode, x, y })
     },

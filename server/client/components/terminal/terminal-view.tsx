@@ -5,11 +5,17 @@ import { useRouter } from "next/navigation"
 import { Eye } from "lucide-react"
 import { toast } from "sonner"
 import { socket } from "@/lib/socket"
+import { sendTerminalInput } from "@/lib/terminal-input"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { SidebarTrigger } from "../ui/sidebar"
 import CursorLayer from "./cursor-layer"
 import { useSessionPresence } from "@/hooks/use-session-presence"
+
+// After a dropped connection the host may be reconnecting too (a relay restart drops both),
+// so a missing session is retried for a while before it is treated as gone.
+const REJOIN_ATTEMPTS = 10
+const REJOIN_DELAY_MS = 1500
 
 export type SessionStatus = "connecting" | "connected" | "invalid" | "key-required"
 
@@ -38,6 +44,7 @@ export default function TerminalView({ sessionCode, onStatusChange }: Props) {
   const termRef = useRef<any>(null)
   const [viewerCount, setViewerCount] = useState(0)
   const [status, setStatus] = useState<SessionStatus>("connecting")
+  const [reconnecting, setReconnecting] = useState(false)
   const [accessKey, setAccessKey] = useState(keyFromLocation)
   const [keyInput, setKeyInput] = useState("")
   const { identity, readOnly, isController, controllerId, selfId } = useSessionPresence()
@@ -97,22 +104,56 @@ export default function TerminalView({ sessionCode, onStatusChange }: Props) {
 
       termRef.current = term
 
-      socket.connect()
+      // True once the first join succeeds, so a later one is known to be a re-join.
+      let hasJoined = false
+      let rejoinAttempts = 0
+      let rejoinTimer: ReturnType<typeof setTimeout> | undefined
+
+      const join = () => {
+        socket.emit("join-session", {
+          sessionId: sessionCode,
+          token: accessKey,
+          identity: identityRef.current,
+        })
+      }
 
       // Named so cleanup can remove exactly these listeners. socket.off(event) with no
       // handler would also unhook the presence provider, which listens to some of the
       // same events on this shared socket.
       const handlers = {
+        // Fires for every new connection, not only the first. The relay knows nothing about
+        // a reconnected socket, so without joining again its input is silently dropped.
+        connect: join,
+        disconnect: () => {
+          if (hasJoined) setReconnecting(true)
+        },
         "session-joined": ({ status, reason, message, readOnly: locked }: SessionJoinedPayload) => {
           if (status === "success") {
+            const rejoined = hasJoined
+            hasJoined = true
+            rejoinAttempts = 0
+            setReconnecting(false)
             setStatus("connected")
             // xterm swallows keystrokes itself when stdin is disabled, so a read-only
             // viewer cannot even locally echo into a terminal they may not write to.
             term.options.disableStdin = Boolean(locked)
-            toast.success(locked ? "Connected — this session is read-only" : "Connected to terminal session")
+            // The size reported when the terminal first fitted was sent before the join, if at
+            // all, and the shell may have been resized by others while this viewer was away.
+            if (!locked) socket.emit("resize", { sessionId: sessionCode, cols: term.cols, rows: term.rows })
+            toast.success(
+              rejoined
+                ? "Reconnected"
+                : locked
+                  ? "Connected — this session is read-only"
+                  : "Connected to terminal session"
+            )
+          } else if (hasJoined && reason === "not_found" && rejoinAttempts < REJOIN_ATTEMPTS) {
+            rejoinAttempts++
+            rejoinTimer = setTimeout(join, REJOIN_DELAY_MS)
           } else if (reason === "key_required") {
             setStatus("key-required")
           } else {
+            setReconnecting(false)
             setStatus("invalid")
             toast.error(message || "Invalid or expired session")
           }
@@ -131,32 +172,33 @@ export default function TerminalView({ sessionCode, onStatusChange }: Props) {
           toast.info(`Viewer disconnected (${viewers} viewers left)`),
         "session-ended": () => {
           toast.error("Host disconnected")
+          hasJoined = false
+          setReconnecting(false)
           // Drop back out of "connected" so the AI sidebar unmounts — there is no
           // longer an agent on the other end to receive its commands.
           setStatus("invalid")
           setTimeout(() => router.push("/"), 1500)
         },
-        connect_error: () => toast.error("Unable to connect to relay server"),
+        // One toast, updated in place, rather than a new one for every retry.
+        connect_error: () => {
+          if (!hasJoined) toast.error("Unable to connect to relay server", { id: "relay-error" })
+        },
       }
 
       Object.entries(handlers).forEach(([event, handler]) => socket.on(event, handler))
 
-      // Joined only after the listeners exist, so the reply and the replayed
+      // Connected only after the listeners exist, so the reply and the replayed
       // scrollback that follows it cannot arrive before anything is listening.
-      socket.emit("join-session", {
-        sessionId: sessionCode,
-        token: accessKey,
-        identity: identityRef.current,
-      })
+      socket.connect()
 
       // The relay drops writes from a read-only session anyway; this just avoids
       // sending events that will be thrown away.
       term.onData((data) => {
         if (term.options.disableStdin) return
-        socket.emit("terminal-input", { sessionId: sessionCode, data })
+        sendTerminalInput(sessionCode, data)
       })
       term.onResize(({ cols, rows }) => {
-        if (term.options.disableStdin) return
+        if (term.options.disableStdin || !socket.connected) return
         socket.emit("resize", { sessionId: sessionCode, cols, rows })
       })
 
@@ -166,6 +208,7 @@ export default function TerminalView({ sessionCode, onStatusChange }: Props) {
       // Store cleanup in a way the return can access it
       ;(container as any).__cleanup = () => {
         window.removeEventListener("resize", handleResize)
+        clearTimeout(rejoinTimer)
         socket.emit("leave-session", sessionCode)
         Object.entries(handlers).forEach(([event, handler]) => socket.off(event, handler))
         socket.disconnect()
@@ -245,6 +288,11 @@ export default function TerminalView({ sessionCode, onStatusChange }: Props) {
         <div className="flex items-center gap-4">
           <span className="text-xs tracking-[0.25em] uppercase">Session {sessionCode}</span>
           <span className="text-xs text-green-500">{viewerCount} VIEWERS</span>
+          {reconnecting && (
+            <span role="status" className="text-xs text-yellow-500">
+              Reconnecting…
+            </span>
+          )}
           {readOnly && (
             <span
               className="flex items-center gap-1.5 rounded-full border border-yellow-500/40 px-2 py-0.5 text-[10px] tracking-[0.18em] text-yellow-500 uppercase"

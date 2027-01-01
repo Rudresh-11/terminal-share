@@ -34,6 +34,49 @@ const DEFAULT_COLOR = "#22c55e";
 // viewer count to zero for a second, and that must not kill the host's session.
 const EMPTY_SESSION_TIMEOUT_MS = Number(process.env.EMPTY_SESSION_TIMEOUT_MS || 60000);
 
+// Ceilings on what one relay will hold, so a flood of sessions or viewers is refused
+// instead of exhausting memory.
+const MAX_SESSIONS = Number(process.env.MAX_SESSIONS || 2000);
+const MAX_VIEWERS_PER_SESSION = Number(process.env.MAX_VIEWERS_PER_SESSION || 50);
+
+// A paste arrives from the client in chunks well under this.
+const MAX_INPUT_LENGTH = 64 * 1024;
+const MAX_TOKEN_LENGTH = 128;
+const MAX_COLS = 1000;
+const MAX_ROWS = 500;
+
+// Per-socket budgets: a burst that may be spent at once, refilled at perSecond. Input is
+// generous because full-screen programs report every mouse movement as input, and a
+// dropped keystroke is worse than a busy relay.
+const RATE_LIMITS = {
+  "register-session": { burst: 10, perSecond: 1 },
+  "join-session": { burst: 10, perSecond: 1 },
+  "stop-session": { burst: 5, perSecond: 1 },
+  "nickname-change": { burst: 5, perSecond: 1 },
+  "chat-message": { burst: 10, perSecond: 2 },
+  resize: { burst: 30, perSecond: 15 },
+  cursor: { burst: 80, perSecond: 40 },
+  "terminal-input": { burst: 500, perSecond: 250 },
+};
+
+function takeToken(buckets, event) {
+  const limit = RATE_LIMITS[event];
+  if (!limit) return true;
+
+  const now = Date.now();
+  const bucket = buckets[event] || (buckets[event] = { tokens: limit.burst, at: now });
+  bucket.tokens = Math.min(limit.burst, bucket.tokens + ((now - bucket.at) / 1000) * limit.perSecond);
+  bucket.at = now;
+
+  if (bucket.tokens < 1) return false;
+  bucket.tokens -= 1;
+  return true;
+}
+
+function isSize(value, max) {
+  return Number.isInteger(value) && value > 0 && value <= max;
+}
+
 // Nicknames and chat are rendered in every other viewer's browser, so control
 // characters and oversized strings are stripped here rather than trusted.
 function cleanText(value, maxLength) {
@@ -116,7 +159,11 @@ function isAuthorized(session, token) {
 // Both events accept either the legacy bare-string payload or { sessionId, token }.
 function readSessionPayload(payload) {
   if (typeof payload === "string") return { sessionId: payload, token: null };
-  return { sessionId: payload?.sessionId, token: payload?.token || null };
+  const token = payload?.token;
+  return {
+    sessionId: typeof payload?.sessionId === "string" ? payload.sessionId : null,
+    token: typeof token === "string" && token && token.length <= MAX_TOKEN_LENGTH ? token : null,
+  };
 }
 
 // Read-only is the host's call, so it is enforced here rather than in the viewer UI:
@@ -126,7 +173,8 @@ function isWriteBlocked(session, socket) {
 }
 
 function appendHistory(session, data) {
-  const chunk = typeof data === "string" ? data : String(data);
+  // One oversized chunk must not get past the cap the loop below enforces.
+  const chunk = data.slice(-MAX_HISTORY_BYTES);
   session.history.push(chunk);
   session.historyBytes += Buffer.byteLength(chunk);
 
@@ -166,15 +214,60 @@ app.get("/health", (req, res) => {
   });
 });
 
+// Takes a viewer out of whatever session it is in: on disconnect, or when it joins again.
+function leaveSession(socket) {
+  const sessionId = socket.sessionId;
+  if (socket.role !== "viewer" || !sessionId) return;
+
+  socket.leave(sessionId);
+  socket.sessionId = null;
+  socket.role = null;
+
+  const session = activeSessions.get(sessionId);
+  if (!session || !session.participants.delete(socket.id)) return;
+
+  session.viewers = session.participants.size;
+  io.to(sessionId).emit("presence-leave", { id: socket.id });
+  io.to(sessionId).emit("viewer-count", session.viewers);
+
+  // Whoever is now longest-present inherits control of the session.
+  announceController(sessionId, session);
+
+  if (session.participants.size === 0) {
+    scheduleEmptyTimeout(sessionId, session);
+  }
+
+  io.to(sessionId).emit("viewer-disconnected", { viewers: session.viewers });
+}
+
 io.on("connection", (socket) => {
   console.log("Connection established:", socket.id);
 
+  const buckets = {};
+
+  // Every client event goes through here. Payloads come from strangers: an exception in a
+  // bare socket.on handler is uncaught, and would take down every session on the relay.
+  const on = (event, handler) => {
+    socket.on(event, (payload) => {
+      if (!takeToken(buckets, event)) return;
+
+      try {
+        handler(payload ?? {});
+      } catch (error) {
+        console.error(`Error handling "${event}" from ${socket.id}:`, error);
+      }
+    });
+  };
+
   // Agents use this to announce their session code
-  socket.on("register-session", (payload) => {
+  on("register-session", (payload) => {
     const { sessionId, token } = readSessionPayload(payload);
     const readOnly = typeof payload === "object" && payload ? Boolean(payload.readOnly) : false;
 
     if (!/^\d{6}$/.test(sessionId || "")) return;
+
+    // One socket is one thing: a viewer cannot turn into an agent, nor an agent move codes.
+    if (socket.role && !(socket.role === "agent" && socket.sessionId === sessionId)) return;
 
     const existing = activeSessions.get(sessionId);
 
@@ -190,6 +283,11 @@ io.on("connection", (socket) => {
       existing.agentSocketId = socket.id;
       existing.readOnly = readOnly;
     } else {
+      if (activeSessions.size >= MAX_SESSIONS) {
+        socket.emit("register-rejected", { reason: "relay_full" });
+        return;
+      }
+
       activeSessions.set(sessionId, {
         agentSocketId: socket.id,
         token,
@@ -215,10 +313,12 @@ io.on("connection", (socket) => {
   });
 
   // Users use this to join an existing session
-  socket.on("join-session", (payload) => {
+  on("join-session", (payload) => {
     const { sessionId, token } = readSessionPayload(payload);
     const identity = typeof payload === "object" && payload ? payload.identity : null;
     const session = activeSessions.get(sessionId);
+
+    if (socket.role === "agent") return;
 
     if (!session) {
       socket.emit("session-joined", {
@@ -234,6 +334,19 @@ io.on("connection", (socket) => {
         status: "error",
         reason: "key_required",
         message: "This session needs the access key shown on the host's terminal",
+      });
+      return;
+    }
+
+    // Joining again, or moving to another session, first leaves the old one. Otherwise the
+    // viewer is counted twice, or stays behind holding control of a session it left.
+    leaveSession(socket);
+
+    if (session.participants.size >= MAX_VIEWERS_PER_SESSION) {
+      socket.emit("session-joined", {
+        status: "error",
+        reason: "session_full",
+        message: "This session has reached its viewer limit",
       });
       return;
     }
@@ -275,7 +388,7 @@ io.on("connection", (socket) => {
     socket.to(sessionId).emit("presence-join", { participant });
     announceController(sessionId, session);
 
-    session.viewers++;
+    session.viewers = session.participants.size;
 
     socket.to(sessionId).emit("user-connected", {
       viewers: session.viewers,
@@ -288,7 +401,7 @@ io.on("connection", (socket) => {
   // Live cursor positions, sent as fractions of the terminal box so they land in
   // the right place on viewports of different sizes. Volatile: a dropped cursor
   // frame is replaced by the next one a few milliseconds later, so none are queued.
-  socket.on("cursor", ({ sessionId, x, y } = {}) => {
+  on("cursor", ({ sessionId, x, y }) => {
     if (socket.sessionId !== sessionId) return;
 
     const session = activeSessions.get(sessionId);
@@ -303,7 +416,7 @@ io.on("connection", (socket) => {
     });
   });
 
-  socket.on("chat-message", ({ sessionId, text } = {}) => {
+  on("chat-message", ({ sessionId, text }) => {
     if (socket.sessionId !== sessionId) return;
 
     const session = activeSessions.get(sessionId);
@@ -331,7 +444,7 @@ io.on("connection", (socket) => {
     io.to(sessionId).emit("chat-message", message);
   });
 
-  socket.on("nickname-change", ({ sessionId, nickname } = {}) => {
+  on("nickname-change", ({ sessionId, nickname }) => {
     if (socket.sessionId !== sessionId) return;
 
     const session = activeSessions.get(sessionId);
@@ -348,21 +461,25 @@ io.on("connection", (socket) => {
   });
 
   // Relay terminal output from Agent -> Web
-  socket.on("terminal-data", ({ sessionId, data } = {}) => {
+  on("terminal-data", ({ sessionId, data }) => {
     const session = activeSessions.get(sessionId);
 
     // Only the registered agent may write output into its own room.
-    if (!session || socket.role !== "agent" || socket.sessionId !== sessionId) return;
+    if (!session || session.agentSocketId !== socket.id || typeof data !== "string") return;
 
     appendHistory(session, data);
     socket.to(sessionId).emit("terminal-output", data);
   });
 
   // Relay keystrokes from Web -> Agent
-  socket.on("terminal-input", ({ sessionId, data } = {}) => {
+  on("terminal-input", ({ sessionId, data }) => {
     // Membership is the authorization check: a socket that never passed
     // join-session cannot type into a session it only knows the code for.
     if (socket.sessionId !== sessionId) return;
+
+    // Checked here as well as in the agent, because agents already installed write whatever
+    // they receive straight to the PTY and crash on anything but a string.
+    if (typeof data !== "string" || !data || data.length > MAX_INPUT_LENGTH) return;
 
     const session = activeSessions.get(sessionId);
     if (!session || isWriteBlocked(session, socket)) return;
@@ -386,36 +503,16 @@ io.on("connection", (socket) => {
       }
     }
 
-    // Notify agent when viewer disconnects
-    if (socket.role === "viewer" && socket.sessionId) {
-      const session = activeSessions.get(socket.sessionId);
-
-      if (session) {
-        session.viewers = Math.max(0, session.viewers - 1);
-        session.participants.delete(socket.id);
-        socket.to(socket.sessionId).emit("presence-leave", { id: socket.id });
-        io.to(socket.sessionId).emit("viewer-count", session.viewers);
-
-        // Whoever is now longest-present inherits control of the session.
-        announceController(socket.sessionId, session);
-
-        if (session.participants.size === 0) {
-          scheduleEmptyTimeout(socket.sessionId, session);
-        }
-      }
-
-      socket.to(socket.sessionId).emit("viewer-disconnected", {
-        viewers: session?.viewers || 0,
-      });
-    }
+    leaveSession(socket);
   });
 
-  socket.on("resize", ({ sessionId, cols, rows } = {}) => {
+  on("resize", ({ sessionId, cols, rows }) => {
     if (socket.sessionId !== sessionId) return;
 
     const session = activeSessions.get(sessionId);
     // Resizing reshapes the host's own PTY, so it counts as a write.
     if (!session || isWriteBlocked(session, socket)) return;
+    if (!isSize(cols, MAX_COLS) || !isSize(rows, MAX_ROWS)) return;
 
     socket.to(sessionId).emit("resize", {
       cols,
@@ -423,11 +520,11 @@ io.on("connection", (socket) => {
     });
   });
 
-  socket.on("agent-disconnected", (sessionId) => {
+  on("agent-disconnected", (sessionId) => {
     if (socket.role !== "agent" || socket.sessionId !== sessionId) return;
 
     const session = activeSessions.get(sessionId);
-    if (!session) return;
+    if (!session || session.agentSocketId !== socket.id) return;
 
     console.log(`Agent disconnected: ${sessionId}`);
 
@@ -437,7 +534,7 @@ io.on("connection", (socket) => {
     socket.to(sessionId).emit("session-ended");
   });
 
-  socket.on("stop-session", (payload) => {
+  on("stop-session", (payload) => {
     const { sessionId } = readSessionPayload(payload);
 
     // Only someone who actually joined this session can stop it.

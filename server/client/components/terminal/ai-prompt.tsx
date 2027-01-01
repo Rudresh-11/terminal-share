@@ -21,7 +21,7 @@ import { useSessionPresence } from "@/hooks/use-session-presence"
 import { useAIConfig } from "@/hooks/use-ai-config"
 import { generateCommand } from "@/lib/ai-service"
 import { fetchModels, AIModel } from "@/lib/ai-models"
-import { socket } from "@/lib/socket"
+import { sendTerminalInput } from "@/lib/terminal-input"
 import { toast } from "sonner"
 
 type Props = {
@@ -151,12 +151,12 @@ export default function AISidebar({ sessionCode }: Props) {
     }
 
     const cmd = command.trim() + (exec ? "\n" : "") // Add newline if executing, otherwise just paste
-    socket.emit("terminal-input", {
-      sessionId: sessionCode,
-      data: cmd,
-    })
+    if (!sendTerminalInput(sessionCode, cmd)) {
+      toast.error("Not connected right now. Try again once the session reconnects")
+      return
+    }
 
-    toast.success("Executing command")
+    toast.success(exec ? "Executing command" : "Pasted in terminal")
   }
 
   return (
