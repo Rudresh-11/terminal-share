@@ -1,180 +1,160 @@
-// server/client/lib/ai-service.ts
-import { AIProvider } from "@/hooks/use-ai-config"
-import { toast } from "sonner"
+import type { AIProvider } from "@/hooks/use-ai-config"
+import type { HostSystem } from "@/hooks/use-session-presence"
+import { claudeHeaders, isMockKey, localEndpoint, readJson } from "@/lib/ai-models"
 
+export interface AIAnswer {
+  response: string
+  command: string
+}
+
+// Reasoning models spend from this same allowance before they write the answer.
+const MAX_OUTPUT_TOKENS = 4096
+
+const ANSWER_SCHEMA = {
+  type: "object",
+  properties: {
+    response: { type: "string", description: "One or two plain sentences for the user" },
+    command: { type: "string", description: "The shell command, or an empty string" },
+  },
+  required: ["response", "command"],
+  additionalProperties: false,
+}
+
+function systemPrompt(system: HostSystem | null) {
+  const target = system
+    ? `The terminal runs ${system.shell || "the default shell"} on ${system.os || "an unknown system"}. Write commands for exactly that shell.`
+    : "The host did not report its system. Assume bash on Linux unless the request says otherwise, and say so in the response."
+
+  return `You turn a request into a shell command for a live terminal shared by several people.
+${target}
+
+Answer with JSON only, in this shape:
+{"response": "what the command does, in one or two plain sentences", "command": "the command"}
+
+- Keep the command short, on one line, and free of markdown.
+- If the request is a question that needs no command, answer it in "response" and leave "command" empty.
+- If the request is unclear, ask for what is missing in "response" and leave "command" empty.
+- If the command deletes or overwrites anything, say exactly what in "response".`
+}
+
+/** Smaller local models wrap JSON in a code fence, or in chatter, even when told not to. */
+export function parseAnswer(text: string): AIAnswer {
+  const start = text.indexOf("{")
+  const end = text.lastIndexOf("}")
+
+  if (start !== -1 && end > start) {
+    try {
+      const parsed = JSON.parse(text.slice(start, end + 1))
+      if (typeof parsed.response === "string" || typeof parsed.command === "string") {
+        return { response: String(parsed.response ?? ""), command: String(parsed.command ?? "").trim() }
+      }
+    } catch {
+      // Not JSON after all, so it is shown as it came.
+    }
+  }
+
+  return { response: text.trim(), command: "" }
+}
+
+const MOCK_ANSWERS: Record<string, AIAnswer> = {
+  list: { response: "Lists all files.", command: "ls" },
+  process: { response: "Lists running processes.", command: "ps" },
+  who: { response: "Shows the current user.", command: "whoami" },
+}
+
+async function mockAnswer(prompt: string): Promise<AIAnswer> {
+  await new Promise((resolve) => setTimeout(resolve, 600))
+  const match = Object.entries(MOCK_ANSWERS).find(([word]) => prompt.toLowerCase().includes(word))
+  return match?.[1] ?? { response: `Test reply to: ${prompt}`, command: "echo test" }
+}
+
+function post(url: string, headers: Record<string, string>, body: unknown) {
+  return fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...headers },
+    body: JSON.stringify(body),
+  })
+}
+
+type Part = { type?: string; text?: string; thought?: boolean }
+
+/** Every provider is called from the browser with the viewer's own key. Throws on failure. */
 export async function generateCommand(
   provider: AIProvider,
   key: string,
   prompt: string,
-  model: string
-): Promise<string> {
-  const systemPrompt = `You are an AI assistant controlling a remote terminal.
-Your goal is to convert the user's natural language request into valid shell commands.
-- Do NOT use markdown formatting (no \`\`\` or \` symbols).
-- Do NOT provide explanations or preamble.
-- If the request is unclear or dangerous, return an empty string.
-- Assume a Linux environment.
-- Keep the command concise.
-Your output exact format should be :
-{
-  "response": "Ypur natural language response to the user, confirming what you understood the request to be",
-  "command": "  "The shell command you generated based on the user's request"
-}
-` // MOCK MODE
-  if (key.startsWith("test-")) {
-    const mockCommands: Record<string, { response: string; command: string }> = {
-      list: { response: "List all files", command: "ls -la" },
-      disk: { response: "Check disk usage", command: "df -h" },
-      memory: { response: "Show memory usage", command: "free -h" },
-      process: { response: "List running processes", command: "ps aux" },
-      network: {
-        response: "Show network interfaces",
-        command: "ip addr show",
-      },
-      cpu: { response: "Show CPU info", command: "lscpu" },
-      uptime: { response: "Show system uptime", command: "uptime" },
-      whoami: { response: "Show current user", command: "whoami" },
-    }
+  model: string,
+  system: HostSystem | null
+): Promise<AIAnswer> {
+  if (isMockKey(key)) return mockAnswer(prompt)
 
-    const lower = prompt.toLowerCase()
-    const match = Object.entries(mockCommands).find(([key]) => lower.includes(key))
+  const instructions = systemPrompt(system)
+  let text = ""
 
-    const result = match?.[1] ?? {
-      response: `Mock response for: ${prompt}`,
-      command: `echo "mock: ${prompt.slice(0, 40)}"`,
-    }
-
-    // Simulate variable latency like a real API
-    await new Promise((r) => setTimeout(r, 600 + Math.random() * 800))
-
-    return `{ "response": "List all files", "command": "ls -la" }`
-  }
   if (provider === "openai") {
-    const response = await fetch("https://api.openai.com/v1/responses", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${key}`,
-      },
-      body: JSON.stringify({
-        model: model || "gpt-4o-mini",
-        // reasoning: {effort: "low"},
-        input: [
-          { role: "developer", content: systemPrompt },
-          { role: "user", content: prompt },
-        ],
-        temperature: 0,
-      }),
-    })
-    const data = await response.json()
-    if (data.error) {
-      toast.error(data.error.message || "OpenAI API error")
-      return ""
-    }
-    // /v1/responses returns an `output` array of typed items, not the
-    // `choices[0].message.content` shape used by /v1/chat/completions.
-    const message = data.output?.find((item: { type?: string }) => item.type === "message")
-    const textPart = message?.content?.find((c: { type?: string; text?: string }) => c.type === "output_text")
-    return (textPart?.text ?? data.output_text ?? "").trim()
-  }
-
-  if (provider === "claude") {
-    const response = await fetch("/api/claude", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        apiKey: key,
-        model: model || "claude-3-5-sonnet-20240620",
-        max_tokens: 256,
-        system: systemPrompt,
-        messages: [{ role: "user", content: prompt }],
-      }),
-    })
-    const data = await response.json()
-    if (data.error) {
-      toast.error(data.error.message || "Claude API error")
-      return ""
-    }
-    return data.content[0]?.text?.trim() || ""
-  }
-
-  if (provider === "gemini") {
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${model || "gemini-2.5-flash-lite"}:generateContent`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": key,
-        },
-        body: JSON.stringify({
-          systemInstruction: {
-            parts: [{ text: systemPrompt }],
-          },
-          contents: [
-            {
-              role: "user",
-              parts: [{ text: prompt }],
-            },
-          ],
-          generationConfig: {
-            temperature: 0,
-            maxOutputTokens: 256,
-          },
-        }),
-      }
+    const data = await readJson(
+      await post(
+        "https://api.openai.com/v1/responses",
+        { Authorization: `Bearer ${key}` },
+        {
+          model,
+          instructions,
+          input: prompt,
+          max_output_tokens: MAX_OUTPUT_TOKENS,
+          text: { format: { type: "json_schema", name: "answer", strict: true, schema: ANSWER_SCHEMA } },
+        }
+      )
     )
-    const data = await response.json()
-    if (data.error) {
-      toast.error(data.error.message || "Gemini API error")
-      return ""
+    const message = data.output?.find((item: Part) => item.type === "message")
+    text = message?.content?.find((part: Part) => part.type === "output_text")?.text ?? ""
+  } else if (provider === "claude") {
+    const data = await readJson(
+      await post("https://api.anthropic.com/v1/messages", claudeHeaders(key), {
+        model,
+        max_tokens: MAX_OUTPUT_TOKENS,
+        system: instructions,
+        messages: [{ role: "user", content: prompt }],
+        output_config: { format: { type: "json_schema", schema: ANSWER_SCHEMA } },
+      })
+    )
+    if (data.stop_reason === "refusal") throw new Error("Claude declined this request")
+    // Anything but a normal finish leaves the JSON cut short, or not matching the schema.
+    if (data.stop_reason === "end_turn") {
+      text = data.content?.filter((part: Part) => part.type === "text").at(-1)?.text ?? ""
     }
-    const candidate = data.candidates?.[0]
-    const parts = candidate?.content?.parts ?? []
-
-    const textPart = parts.find((p: { thought?: boolean; text?: string }) => !p.thought && p.text)
-
-    return textPart?.text?.trim() || ""
-  }
-
-  if (provider === "local") {
-    if (!model) {
-      toast.error("Select a local model first — pick one from the dropdown")
-      return ""
-    }
-
-    const base = key.replace(/\/$/, "")
-    const endpoint = /^https?:\/\//.test(base) ? base : `https://${base}`
-
-    let response: Response
-    try {
-      response = await fetch(`${endpoint}/api/chat`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+  } else if (provider === "gemini") {
+    const data = await readJson(
+      await post(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+        { "x-goog-api-key": key },
+        {
+          systemInstruction: { parts: [{ text: instructions }] },
+          contents: [{ role: "user", parts: [{ text: prompt }] }],
+          generationConfig: { maxOutputTokens: MAX_OUTPUT_TOKENS, responseMimeType: "application/json" },
+        }
+      )
+    )
+    const parts: Part[] = data.candidates?.[0]?.content?.parts ?? []
+    text = parts.find((part) => !part.thought && part.text)?.text ?? ""
+  } else {
+    const data = await readJson(
+      await post(
+        `${localEndpoint(key)}/api/chat`,
+        {},
+        {
           model,
           messages: [
-            { role: "system", content: systemPrompt },
+            { role: "system", content: instructions },
             { role: "user", content: prompt },
           ],
           stream: false,
           format: "json",
-        }),
-      })
-    } catch {
-      toast.error("Unable to reach local LLM — check the tunnel URL and that Ollama is running")
-      return ""
-    }
-
-    if (!response.ok) {
-      const errBody = await response.json().catch(() => ({}))
-      toast.error(errBody.error || `Local LLM error (${response.status})`)
-      return ""
-    }
-
-    const data = await response.json()
-    return data.message?.content?.trim() || ""
+        }
+      )
+    )
+    text = data.message?.content ?? ""
   }
 
-  throw new Error("Unsupported AI provider")
+  if (!text.trim()) throw new Error("The model sent back no answer. Try again, or pick another model")
+  return parseAnswer(text)
 }

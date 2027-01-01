@@ -1,4 +1,5 @@
 const os = require("os");
+const path = require("path");
 const crypto = require("crypto");
 const { customAlphabet } = require("nanoid");
 
@@ -61,13 +62,18 @@ function resolveFrontendUrl(relayUrl, explicitFrontend) {
   return relay.origin;
 }
 
+const shell = os.platform() === "win32" ? "powershell.exe" : process.env.SHELL || "bash";
+const OS_NAMES = { win32: "Windows", darwin: "macOS", linux: "Linux" };
+
 module.exports = {
   DEFAULT_RELAY_URL,
   DEFAULT_FRONTEND_URL,
   RELAY_URL: process.env.SITE_URL || DEFAULT_RELAY_URL,
   frontendUrl: resolveFrontendUrl(process.env.SITE_URL || DEFAULT_RELAY_URL),
   resolveFrontendUrl,
-  shell: os.platform() === "win32" ? "powershell.exe" : process.env.SHELL || "bash",
+  shell,
+  shellName: path.basename(shell).replace(/\.exe$/i, ""),
+  osName: OS_NAMES[os.platform()] || os.platform(),
   sessionId: nanoid(),
   sessionKey: nanoidKey(),
   // Proves to the relay that a reconnecting agent is this one. Never printed or shared:

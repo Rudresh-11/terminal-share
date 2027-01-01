@@ -1,0 +1,71 @@
+# Terminal Share
+
+Share your terminal in the browser. Run one command, send someone the link, and they see your shell live. They can type into it too, unless you share it read-only.
+
+```bash
+npx @rudresh-11/termirror
+```
+
+Send the whole `Live at` link it prints. Try the hosted site at [terminal-share-2.onrender.com](https://terminal-share-2.onrender.com). It sleeps when nobody is using it, so the first connection can take a few seconds.
+
+**Anyone with the full link can run commands on your machine**, unless you start it with `--read-only`. Share it as carefully as you would a password.
+
+## What you get
+
+- Live output and typing for everyone in the session, with the last 64 KB replayed to late joiners
+- `--read-only` sharing, enforced by the relay
+- Live cursors, nicknames and chat
+- An AI sidebar that writes commands for the host's shell, using your own OpenAI, Anthropic or Google key, or Ollama. Nothing runs until someone presses Execute
+- Sessions that survive a dropped connection: viewers rejoin on their own, and the host has 30 seconds to come back
+
+See the [agent's README](agent/README.md) for every command-line option.
+
+## How it works
+
+| Part | Folder | What it does |
+| --- | --- | --- |
+| Agent | `agent` | Runs your shell and connects it to the relay. Published on npm |
+| Relay | `server/backend` | Passes messages between the agent and the viewers. Keeps sessions in memory only |
+| Website | `server/client` | The landing page, the terminal viewer and the sidebar (Next.js) |
+
+Traffic is encrypted to and from the relay when it is served over HTTPS, but not end to end: whoever runs the relay could read it. Run your own for sensitive work.
+
+## Run it locally
+
+You need Node.js 20.9 or newer.
+
+```bash
+# 1. Relay, on port 3001
+cd server/backend && npm install && npm start
+
+# 2. Website, on port 3000
+cd server/client && npm install && npm run dev
+
+# 3. Agent
+cd agent && npm install && node agent.js --relay http://localhost:3001
+```
+
+## Host it yourself
+
+Deploy `server/backend` and `server/client` as two Node.js services, then point the agent at them:
+
+```bash
+termirror --relay https://relay.example.com --frontend https://share.example.com
+```
+
+The relay keeps sessions in memory, so run a single instance of it.
+
+| Variable | Where | Default | What it does |
+| --- | --- | --- | --- |
+| `NEXT_PUBLIC_SOCKET_URL` | Website, at build time | `http://localhost:3001` | The relay's address |
+| `NEXT_PUBLIC_SITE_URL` | Website, at build time | The hosted site | The website's own address, for share previews |
+| `PORT` | Relay | `3001` | Port to listen on |
+| `EMPTY_SESSION_TIMEOUT_MS` | Relay | `60000` | How long a session lasts after the last viewer leaves |
+| `HOST_GRACE_MS` | Relay | `30000` | How long a session waits for a host that lost connection |
+| `MAX_SESSIONS` | Relay | `2000` | Most sessions at once |
+| `MAX_VIEWERS_PER_SESSION` | Relay | `50` | Most viewers in one session |
+| `ADMIN_TOKEN` | Relay | Unset | Turns on `GET /sessions`, sent as `x-admin-token`. It lists live session codes |
+
+## License
+
+[MIT](LICENSE)

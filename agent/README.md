@@ -10,7 +10,7 @@ termirror
 The agent prints a session code, an access key, and the viewer URL:
 
 ```
-termirror v1.1.0  [interactive]
+termirror v1.1.2  [interactive]
 access key: kcbguaatytwj  share the full link below — the code alone will not get anyone in
 ● LIVE  901162  0 viewer(s)  00:00
 powershell.exe  my-machine
@@ -46,6 +46,8 @@ Environment variables: `SITE_URL` (same as `--relay`), `FRONTEND_URL` (same as `
 
 The 6-digit code is only a room name — small enough to guess — so each session also gets a 12-character access key, and a viewer needs both. The key travels in the URL fragment (`#…`), which browsers never send to the server. Anyone who opens the link with only the code is asked for the key.
 
+If your shell exits, viewers can press Enter to start a new one. If your connection drops, the session waits 30 seconds for you to come back.
+
 A session lives entirely in memory. It ends when you press `Ctrl+C`, when the controlling viewer stops it, or on its own once everyone has left and nobody comes back.
 
 ## Self-hosting
@@ -61,3 +63,7 @@ The printed viewer URL follows the relay automatically (a relay on `localhost` r
 Your relay must be running a matching server build — versions from 1.1.0 onward send the access key and read-only flag at registration, which older relays ignore.
 
 Source: https://github.com/Rudresh-11/terminal-share
+
+## License
+
+MIT

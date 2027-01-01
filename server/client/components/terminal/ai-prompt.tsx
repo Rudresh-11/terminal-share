@@ -18,9 +18,9 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import AISettings from "./ai-settings"
 import SessionChat from "./session-chat"
 import { useSessionPresence } from "@/hooks/use-session-presence"
-import { useAIConfig } from "@/hooks/use-ai-config"
+import { PROVIDERS, useAIConfig, type AIProvider } from "@/hooks/use-ai-config"
 import { generateCommand } from "@/lib/ai-service"
-import { fetchModels, AIModel } from "@/lib/ai-models"
+import { DEFAULT_MODELS, PROVIDER_NAMES, fetchModels, pickModel, type AIModel } from "@/lib/ai-models"
 import { sendTerminalInput } from "@/lib/terminal-input"
 import { toast } from "sonner"
 
@@ -39,99 +39,70 @@ type SidebarTab = "ai" | "chat"
 
 export default function AISidebar({ sessionCode }: Props) {
   const { config, setProvider, setModel } = useAIConfig()
-  const { messages: chatMessages, readOnly } = useSessionPresence()
+  const { messages: chatMessages, readOnly, system } = useSessionPresence()
   const [tab, setTab] = useState<SidebarTab>("ai")
   const [seenMessages, setSeenMessages] = useState(0)
   const [prompt, setPrompt] = useState("")
   const [isLoading, setIsLoading] = useState(false)
   const [messages, setMessages] = useState<AIMessage[]>([])
   const [isSettingsOpen, setIsSettingsOpen] = useState(false)
-  const [availableModels, setAvailableModels] = useState<Record<string, AIModel[]>>({})
-  const [isFetchingModels, setIsFetchingModels] = useState(false)
+  const [availableModels, setAvailableModels] = useState<Partial<Record<AIProvider, AIModel[]>>>({})
 
-  // const provider = config.provider
-  // const apiKey = config.keys[provider]
-  // const currentModel = config.model
+  const keys = config.keys
+  const models = availableModels[config.provider] ?? DEFAULT_MODELS[config.provider]
+  const model = pickModel(config.provider, models, config.models[config.provider])
 
+  // Each provider's list is loaded when its key changes, and only then.
+  const keyList = JSON.stringify(PROVIDERS.map((provider) => keys[provider] ?? ""))
   useEffect(() => {
-    const updateModels = async () => {
-      console.log("Updating models for provider:", config.provider)
-      // You should probably uncomment this to prevent unnecessary API calls
-      // if (!apiKey) return
+    let cancelled = false
 
-      setIsFetchingModels(true)
-      const openaimodels = await fetchModels("openai")
-      const geminimodels = await fetchModels("gemini")
-      const claudemodels = await fetchModels("claude")
-      const localmodels = await fetchModels("local", config.keys.local)
-      setAvailableModels({ openai: openaimodels, gemini: geminimodels, claude: claudemodels, local: localmodels })
-
-      // Local models come from whatever is actually pulled on the user's Ollama instance,
-      // so there's no sane hardcoded default — pick the first one automatically instead of
-      // leaving the request to fail against a model that was never pulled.
-      if (localmodels.length > 0 && !config.models.local) {
-        setModel("local", localmodels[0].id)
+    ;(JSON.parse(keyList) as string[]).forEach(async (key, index) => {
+      const provider = PROVIDERS[index]
+      // A refused key is reported where it is entered, and again if it is used.
+      const list = await fetchModels(provider, key).catch(() => DEFAULT_MODELS[provider])
+      if (!cancelled) {
+        setAvailableModels((prev) => ({ ...prev, [provider]: list.length ? list : DEFAULT_MODELS[provider] }))
       }
+    })
 
-      setIsFetchingModels(false)
+    return () => {
+      cancelled = true
     }
-
-    updateModels()
-  }, [config])
+  }, [keyList])
 
   const handleAI = async (e: React.FormEvent) => {
     e.preventDefault()
 
-    if (!prompt.trim()) return
+    if (!prompt.trim() || isLoading) return
 
-    const key = config.keys[config.provider]
-
+    const key = keys[config.provider]
     if (!key) {
-      toast.error(
-        config.provider === "local"
-          ? "Set your Cloudflare Tunnel URL first"
-          : `Configure ${config.provider} API key first`
-      )
+      setIsSettingsOpen(true)
+      return
+    }
+
+    if (!model) {
+      toast.error("No models found. Pull one with `ollama pull`, then test the connection in settings")
       return
     }
 
     setIsLoading(true)
 
     try {
-      const result = await generateCommand(config.provider, key, prompt, config.models[config.provider] ?? "")
-      if (!result) {
-        toast.error("AI failed to generate response")
-        return
-      }
-      try {
-        const parsed = JSON.parse(result)
-
-        const message: AIMessage = {
-          id: crypto.randomUUID(),
-          prompt,
-          response: parsed.response,
-          command: parsed.command,
-        }
-
-        setMessages((prev) => [...prev, message])
-      } catch {
-        const parsed = result
-
-        const message: AIMessage = {
-          id: crypto.randomUUID(),
-          prompt,
-          response: parsed,
-          command: "",
-        }
-
-        setMessages((prev) => [...prev, message])
-        toast.error("Failed to parse AI response")
-      }
-    } catch (err: any) {
-      toast.error(err.message || "AI request failed")
+      const answer = await generateCommand(config.provider, key, prompt, model, system)
+      setMessages((prev) => [...prev, { id: crypto.randomUUID(), prompt, ...answer }])
+      setPrompt("")
+    } catch (err) {
+      // fetch reports every network failure, a blocked origin included, as a TypeError.
+      const unreachable = err instanceof TypeError
+      toast.error(
+        unreachable
+          ? `Could not reach ${PROVIDER_NAMES[config.provider]}. Check the connection in settings`
+          : (err as Error).message
+      )
     } finally {
       setIsLoading(false)
-      setPrompt("")
     }
   }
 
@@ -150,7 +121,9 @@ export default function AISidebar({ sessionCode }: Props) {
       return
     }
 
-    const cmd = command.trim() + (exec ? "\n" : "") // Add newline if executing, otherwise just paste
+    // A carriage return is what the Enter key sends. PowerShell takes "\n" as "continue on
+    // the next line", so the command would sit there unrun.
+    const cmd = command.trim() + (exec ? "\r" : "")
     if (!sendTerminalInput(sessionCode, cmd)) {
       toast.error("Not connected right now. Try again once the session reconnects")
       return
@@ -173,7 +146,7 @@ export default function AISidebar({ sessionCode }: Props) {
             <div className="flex flex-col">
               <span className="text-sm font-medium">{tab === "ai" ? "AI Assistant" : "Session Chat"}</span>
               <span className="text-[10px] tracking-wide text-muted-foreground uppercase">
-                {tab === "ai" ? config.provider : `session ${sessionCode}`}
+                {tab === "ai" ? PROVIDER_NAMES[config.provider] : `session ${sessionCode}`}
               </span>
             </div>
           </div>
@@ -184,6 +157,7 @@ export default function AISidebar({ sessionCode }: Props) {
               size="sm"
               onClick={() => setIsSettingsOpen(true)}
               className="h-8 w-8 rounded-full p-0"
+              aria-label="AI settings"
             >
               <Settings className="h-4 w-4" />
             </Button>
@@ -231,8 +205,10 @@ export default function AISidebar({ sessionCode }: Props) {
                   {messages.length === 0 && (
                     <>
                       <div className="rounded-lg border border-dashed border-border p-4 text-xs text-muted-foreground">
-                        Ask AI to debug logs, generate commands, install packages, explain errors, or automate
-                        workflows.
+                        {system
+                          ? `Describe what you need and get a ${system.shell} command for the host's ${system.os} machine.`
+                          : "Describe what you need and get a command for the shared terminal."}{" "}
+                        Nothing runs until you press Execute.
                       </div>
                       <div className="rounded-lg border border-dashed border-border p-4 text-xs text-muted-foreground">
                         Use <kbd>ctrl</kbd> + <kbd>b</kbd> to toggle this sidebar.
@@ -257,42 +233,40 @@ export default function AISidebar({ sessionCode }: Props) {
                         <pre className="font-mono text-xs leading-relaxed whitespace-pre-wrap">{msg.response}</pre>
                       </div>
 
-                      {/* Command */}
-                      <div className="space-y-2 px-3 py-3">
-                        <div className="text-xs text-muted-foreground">Command</div>
-                        <code className="block overflow-x-auto rounded-md bg-black/40 px-2 py-2 font-mono text-xs">
-                          {msg.command}
-                        </code>
-                        <div className="flex items-center justify-center gap-2">
-                          <Button
-                            size="sm"
-                            className="max-w-[50%] gap-2"
-                            disabled={readOnly}
-                            title={readOnly ? "This session is read-only" : undefined}
-                            onClick={() => executeCommand(msg.command)}
-                          >
-                            <Terminal className="max-h-3.5 max-w-3.5" />
-                            Execute Command
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant={"outline"}
-                            className="max-w-[50%] gap-2 bg-blend-color-burn"
-                            disabled={readOnly}
-                            title={readOnly ? "This session is read-only" : undefined}
-                            onClick={() => executeCommand(msg.command, false)}
-                          >
-                            <ArrowUpLeft className="max-h-3.5 max-w-3.5" />
-                            Paste in Terminal
-                          </Button>
+                      {/* Command, absent when the answer is only words */}
+                      {msg.command && (
+                        <div className="space-y-2 px-3 py-3">
+                          <div className="text-xs text-muted-foreground">Command</div>
+                          <code className="block overflow-x-auto rounded-md bg-black/40 px-2 py-2 font-mono text-xs">
+                            {msg.command}
+                          </code>
+                          <div className="flex items-center justify-center gap-2">
+                            <Button
+                              size="sm"
+                              className="flex-1 gap-2"
+                              disabled={readOnly}
+                              title={readOnly ? "This session is read-only" : undefined}
+                              onClick={() => executeCommand(msg.command)}
+                            >
+                              <Terminal className="max-h-3.5 max-w-3.5" />
+                              Execute
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant={"outline"}
+                              className="flex-1 gap-2"
+                              disabled={readOnly}
+                              title={readOnly ? "This session is read-only" : undefined}
+                              onClick={() => executeCommand(msg.command, false)}
+                            >
+                              <ArrowUpLeft className="max-h-3.5 max-w-3.5" />
+                              Paste
+                            </Button>
+                          </div>
                         </div>
-                      </div>
+                      )}
                     </div>
                   ))}
-                  <div className="animate-pulse text-center text-xs text-muted-foreground">
-                    Waiting for your input...
-                  </div>
-                  {/* <div className="animate-pulse text-center text-xs text-muted-foreground">{JSON.stringify(config)}</div> */}
                 </div>
               </ScrollArea>
             </SidebarGroup>
@@ -303,7 +277,7 @@ export default function AISidebar({ sessionCode }: Props) {
             <form onSubmit={handleAI} className="flex items-center gap-2">
               {/* Provider and Model Selection */}
               <Select
-                value={`${config.provider}:${config.models[config.provider] ?? ""}`}
+                value={`${config.provider}:${model}`}
                 onValueChange={(value) => {
                   // Split on the first ":" only — Ollama model ids commonly contain their own
                   // colon-separated tag (e.g. "llama3.2:3b"), which a naive split would truncate.
@@ -315,23 +289,23 @@ export default function AISidebar({ sessionCode }: Props) {
                   setModel(provider, model)
                 }}
               >
-                <SelectTrigger className="h-8 w-32 bg-muted/50 text-xs capitalize">
+                <SelectTrigger aria-label="AI model" className="h-8 w-32 bg-muted/50 text-xs">
                   <SelectValue placeholder="Select Model" />
                 </SelectTrigger>
 
                 <SelectContent align="start">
-                  {(["openai", "claude", "gemini", "local"] as const).map((provider) => (
+                  {PROVIDERS.map((provider) => (
                     <SelectGroup key={provider}>
-                      <SelectLabel className="capitalize">{provider}</SelectLabel>
-                      {availableModels[provider]?.length > 0 ? (
-                        availableModels[provider].map((m) => (
+                      <SelectLabel>{PROVIDER_NAMES[provider]}</SelectLabel>
+                      {(availableModels[provider] ?? DEFAULT_MODELS[provider]).length > 0 ? (
+                        (availableModels[provider] ?? DEFAULT_MODELS[provider]).map((m) => (
                           <SelectItem key={m.id} value={`${provider}:${m.id}`}>
                             {m.name}
                           </SelectItem>
                         ))
                       ) : (
                         <SelectItem value={`${provider}:unknown`} disabled>
-                          {provider === "local" ? "Set a tunnel URL first" : "No models available"}
+                          Set a tunnel URL first
                         </SelectItem>
                       )}
                     </SelectGroup>
@@ -342,11 +316,18 @@ export default function AISidebar({ sessionCode }: Props) {
               <Input
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
-                placeholder={`Ask ${config.provider}...`}
+                placeholder="Describe a command"
+                aria-label="Describe a command"
                 className="h-8 flex-1 text-sm"
               />
 
-              <Button type="submit" disabled={isLoading} size="icon" className="h-8 w-8 shrink-0">
+              <Button
+                type="submit"
+                disabled={isLoading || !prompt.trim()}
+                size="icon"
+                className="h-8 w-8 shrink-0"
+                aria-label="Ask"
+              >
                 {isLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <ChevronRight className="h-4 w-4" />}
               </Button>
             </form>

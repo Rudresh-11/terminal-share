@@ -5,6 +5,11 @@ const { Server } = require("socket.io");
 const cors = require("cors");
 
 const app = express();
+app.disable("x-powered-by");
+app.use((req, res, next) => {
+  res.set({ "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer" });
+  next();
+});
 app.use(cors());
 const server = http.createServer(app);
 const io = new Server(server, {
@@ -97,6 +102,14 @@ function cleanText(value, maxLength) {
 
 function cleanColor(value) {
   return typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value) ? value : DEFAULT_COLOR;
+}
+
+// What the host runs, for the viewers' AI prompts. It ends up inside those prompts, so
+// it is held to the few characters a system or shell name needs.
+function cleanSystem(value) {
+  const clean = (part) => (typeof part === "string" ? part.replace(/[^\w .-]/g, "").slice(0, 30) : "");
+  const system = { os: clean(value?.os), shell: clean(value?.shell) };
+  return system.os || system.shell ? system : null;
 }
 
 function participantList(session) {
@@ -321,6 +334,7 @@ io.on("connection", (socket) => {
       const previous = existing.agentSocketId;
       existing.agentSocketId = socket.id;
       existing.readOnly = readOnly;
+      existing.system = cleanSystem(payload?.system);
       clearTimeout(existing.hostTimer);
 
       // The old connection can linger half-open for up to 45 s before it times out.
@@ -336,6 +350,7 @@ io.on("connection", (socket) => {
         token,
         hostSecret,
         readOnly,
+        system: cleanSystem(payload?.system),
         size: null, // { cols, rows } of the shared shell, once known
         hostTimer: null,
         createdAt: Date.now(),
@@ -415,6 +430,7 @@ io.on("connection", (socket) => {
       readOnly: Boolean(session.readOnly),
       size: session.size,
       hostOnline: Boolean(session.agentSocketId),
+      system: session.system,
     });
 
     // Replay the buffered scrollback before any live output arrives.

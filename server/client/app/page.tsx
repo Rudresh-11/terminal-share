@@ -72,7 +72,7 @@ const QUESTIONS = [
   },
   {
     q: "Where does my AI key go?",
-    a: "It's saved in your browser. Requests to OpenAI, Gemini and Ollama go straight from your browser. Claude requests pass through this site's server, which forwards them.",
+    a: "It's saved in your browser. Requests go straight from your browser to OpenAI, Anthropic, Google or your own Ollama, so the key never reaches our servers.",
   },
 ]
 

@@ -45,13 +45,18 @@ type Props = {
 // never reaches the Next.js server in a request line or ends up in its access logs.
 function keyFromLocation() {
   if (typeof window === "undefined") return ""
-  return decodeURIComponent(window.location.hash.replace(/^#/, ""))
+  const raw = window.location.hash.replace(/^#/, "")
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    // A mangled link is not worth crashing over: the relay will ask for the key instead.
+    return raw
+  }
 }
 
 export default function TerminalView({ sessionCode, onStatusChange }: Props) {
   const router = useRouter()
   const terminalRef = useRef<HTMLDivElement | null>(null)
-  const termRef = useRef<any>(null)
   const [viewerCount, setViewerCount] = useState(0)
   const [status, setStatus] = useState<SessionStatus>("connecting")
   const [reconnecting, setReconnecting] = useState(false)
@@ -92,6 +97,7 @@ export default function TerminalView({ sessionCode, onStatusChange }: Props) {
 
     const container = terminalRef.current
     let cancelled = false
+    let cleanup: (() => void) | undefined
 
     // Dynamically import xterm only in the browser
     Promise.all([import("xterm"), import("@xterm/addon-fit")]).then(([{ Terminal }, { FitAddon }]) => {
@@ -107,8 +113,6 @@ export default function TerminalView({ sessionCode, onStatusChange }: Props) {
       const fitAddon = new FitAddon()
       term.loadAddon(fitAddon)
       term.open(container)
-
-      termRef.current = term
 
       // One shell has one size. The viewer in control sets it from their window; everyone
       // else draws that same grid, shrunk to fit, so lines wrap identically for all.
@@ -303,14 +307,12 @@ export default function TerminalView({ sessionCode, onStatusChange }: Props) {
       resizeObserver.observe(container)
       container.addEventListener("scroll", placeCursorLayer)
 
-      // Store cleanup in a way the return can access it
-      ;(container as any).__cleanup = () => {
+      cleanup = () => {
         resizeObserver.disconnect()
         clearTimeout(resizeTimer)
         container.removeEventListener("scroll", placeCursorLayer)
         setHostOnline(true)
         clearTimeout(rejoinTimer)
-        socket.emit("leave-session", sessionCode)
         Object.entries(handlers).forEach(([event, handler]) => socket.off(event, handler))
         socket.disconnect()
         term.dispose()
@@ -319,8 +321,7 @@ export default function TerminalView({ sessionCode, onStatusChange }: Props) {
 
     return () => {
       cancelled = true
-      ;(container as any).__cleanup?.()
-      ;(container as any).__cleanup = undefined
+      cleanup?.()
     }
     // Re-runs on a new access key, which re-joins with the key the viewer just entered.
   }, [router, sessionCode, accessKey])
@@ -389,10 +390,15 @@ export default function TerminalView({ sessionCode, onStatusChange }: Props) {
       )}
 
       {/* TERMINAL UI (Always in DOM so terminalRef is never null) */}
-      <div className="flex items-center justify-between border-b bg-background px-4 py-3">
-        <div className="flex items-center gap-4">
-          <span className="text-xs tracking-[0.25em] uppercase">Session {sessionCode}</span>
-          <span className="text-xs text-green-500">{viewerCount} VIEWERS</span>
+      <div className="flex items-center justify-between gap-3 border-b bg-background px-3 py-3 sm:px-4">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-xs whitespace-nowrap">
+          <span className="tracking-[0.15em] sm:tracking-[0.25em]">
+            <span className="hidden uppercase sm:inline">Session </span>
+            {sessionCode}
+          </span>
+          <span className="text-green-500">
+            {viewerCount} {viewerCount === 1 ? "viewer" : "viewers"}
+          </span>
           {reconnecting && (
             <span role="status" className="text-xs text-yellow-500">
               Reconnecting…
@@ -414,7 +420,7 @@ export default function TerminalView({ sessionCode, onStatusChange }: Props) {
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2">
           <div className="flex items-center gap-2">
             {/* Button 1: Leave Session */}
             <Button
@@ -422,10 +428,9 @@ export default function TerminalView({ sessionCode, onStatusChange }: Props) {
               size="sm"
               onClick={() => {
                 router.push("/")
-                // Add any client-side routing or cleanup logic here if needed
               }}
             >
-              Leave Session
+              Leave<span className="hidden sm:inline"> Session</span>
             </Button>
 
             {/* Button 2: Stop Session — only the viewer holding control may end the
@@ -439,10 +444,10 @@ export default function TerminalView({ sessionCode, onStatusChange }: Props) {
                   socket.emit("stop-session", sessionCode)
                 }}
               >
-                Stop Session
+                Stop<span className="hidden sm:inline"> Session</span>
               </Button>
             )}
-            {status === "connected" && <SidebarTrigger className="ml-2" />}
+            {status === "connected" && <SidebarTrigger className="sm:ml-2" />}
           </div>
         </div>
       </div>

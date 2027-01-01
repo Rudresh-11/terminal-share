@@ -70,6 +70,7 @@ export default function SessionChat() {
               value={nameDraft}
               onChange={(e) => setNameDraft(e.target.value)}
               maxLength={24}
+              aria-label="Nickname"
               className="h-7 text-xs"
             />
             <Button
@@ -78,11 +79,18 @@ export default function SessionChat() {
               variant="outline"
               className="h-7 w-7 shrink-0"
               title="Suggest another name"
+              aria-label="Suggest another name"
               onClick={() => setNameDraft(randomNickname())}
             >
               <Shuffle className="h-3 w-3" />
             </Button>
-            <Button type="submit" size="icon" className="h-7 w-7 shrink-0" title="Save nickname">
+            <Button
+              type="submit"
+              size="icon"
+              className="h-7 w-7 shrink-0"
+              title="Save nickname"
+              aria-label="Save nickname"
+            >
               <Check className="h-3 w-3" />
             </Button>
           </form>
@@ -134,10 +142,17 @@ export default function SessionChat() {
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           placeholder="Message everyone…"
+          aria-label="Message everyone"
           maxLength={2000}
           className="h-8 flex-1 text-sm"
         />
-        <Button type="submit" size="icon" className="h-8 w-8 shrink-0" disabled={!draft.trim()}>
+        <Button
+          type="submit"
+          size="icon"
+          className="h-8 w-8 shrink-0"
+          disabled={!draft.trim()}
+          aria-label="Send message"
+        >
           <ChevronRight className="h-4 w-4" />
         </Button>
       </form>

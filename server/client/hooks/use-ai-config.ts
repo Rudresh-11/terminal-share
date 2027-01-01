@@ -3,6 +3,8 @@ import { useState, useEffect } from "react"
 
 export type AIProvider = "openai" | "claude" | "gemini" | "local"
 
+export const PROVIDERS: AIProvider[] = ["openai", "claude", "gemini", "local"]
+
 export interface AIProviderMap {
   openai?: string
   claude?: string

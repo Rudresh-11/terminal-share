@@ -27,12 +27,16 @@ export type RemoteCursor = {
   y: number
 }
 
+/** What the host's agent runs on. Null when an older agent did not say. */
+export type HostSystem = { os: string; shell: string }
+
 type PresenceValue = {
   identity: Identity
   /** Socket id the relay assigned us; null until the join succeeds. */
   selfId: string | null
   /** Host started the agent with --read-only: viewers may watch but not write. */
   readOnly: boolean
+  system: HostSystem | null
   /** Longest-present viewer, who alone may stop the session. */
   controllerId: string | null
   isController: boolean
@@ -57,12 +61,23 @@ export function SessionPresenceProvider({ sessionCode, children }: { sessionCode
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [cursors, setCursors] = useState<Record<string, RemoteCursor>>({})
   const [readOnly, setReadOnly] = useState(false)
+  const [system, setSystem] = useState<HostSystem | null>(null)
   const [controllerId, setControllerId] = useState<string | null>(null)
   const lastCursorSent = useRef(0)
 
   useEffect(() => {
-    const onSessionJoined = ({ status, readOnly: locked }: { status: string; readOnly?: boolean }) => {
-      if (status === "success") setReadOnly(Boolean(locked))
+    const onSessionJoined = ({
+      status,
+      readOnly: locked,
+      system: host,
+    }: {
+      status: string
+      readOnly?: boolean
+      system?: HostSystem | null
+    }) => {
+      if (status !== "success") return
+      setReadOnly(Boolean(locked))
+      setSystem(host ?? null)
     }
 
     const onPresenceState = ({
@@ -180,6 +195,7 @@ export function SessionPresenceProvider({ sessionCode, children }: { sessionCode
       identity,
       selfId,
       readOnly,
+      system,
       controllerId,
       isController: Boolean(selfId) && selfId === controllerId,
       participants,
@@ -193,6 +209,7 @@ export function SessionPresenceProvider({ sessionCode, children }: { sessionCode
       identity,
       selfId,
       readOnly,
+      system,
       controllerId,
       participants,
       remoteCursors,

@@ -1,87 +1,117 @@
-// server/client/lib/ai-models.ts
-import { AIProvider } from "@/hooks/use-ai-config"
+import type { AIProvider } from "@/hooks/use-ai-config"
 
 export interface AIModel {
   id: string
   name: string
 }
 
-export async function fetchModels(provider: AIProvider = "claude", endpoint?: string): Promise<AIModel[]> {
-  try {
-    if (provider === "local") {
-      if (!endpoint) return []
+export const PROVIDER_NAMES: Record<AIProvider, string> = {
+  openai: "OpenAI",
+  claude: "Claude",
+  gemini: "Gemini",
+  local: "Ollama",
+}
 
-      const base = endpoint.replace(/\/$/, "")
-      const url = /^https?:\/\//.test(base) ? base : `https://${base}`
+/**
+ * Shown before a key is saved, and when a provider's list cannot be loaded. The first is
+ * the default. Once there is a key the provider's own list replaces these, so a model that
+ * is retired drops out of the picker without a release.
+ */
+export const DEFAULT_MODELS: Record<AIProvider, AIModel[]> = {
+  openai: [
+    { id: "gpt-6.2-sol", name: "gpt-6.2-sol" },
+    { id: "gpt-6.3-astra", name: "gpt-6.3-astra" },
+    { id: "gpt-6-luna", name: "gpt-6-luna" },
+  ],
+  claude: [
+    { id: "claude-opus-5-6", name: "Claude Opus 5.6" },
+    { id: "claude-sonnet-5-6", name: "Claude Sonnet 5.6" },
+    { id: "claude-haiku-5-5", name: "Claude Haiku 5.5" },
+  ],
+  gemini: [
+    { id: "gemini-3.8-flash", name: "Gemini 3.8 Flash" },
+    { id: "gemini-3.5-flash-lite", name: "Gemini 3.5 Flash Lite" },
+  ],
+  local: [],
+}
 
-      const response = await fetch(`${url}/api/tags`)
-      if (!response.ok) return []
-      const data = await response.json()
-      return (data.models ?? []).map((m: { name: string }) => ({ id: m.name, name: m.name }))
-    }
-
-    if (provider === "openai") {
-      /* const response = await fetch("https://api.openai.com/v1/models", {
-        headers: { Authorization: `Bearer ${apiKey}` },
-      })
-      if (!response.ok) return []
-      const data = await response.json()
-      return data.data.map((m: any) => ({
-        id: m.id,
-        name: m.id.replace(/-/g, " ").replace(/_/g, " "),
-      })) */
-
-      return [
-        { id: "gpt-5", name: "GPT-5" },
-        { id: "gpt-5-mini", name: "GPT-5 Mini" },
-        { id: "gpt-5-nano", name: "GPT-5 Nano" },
-
-        { id: "gpt-4.1", name: "GPT-4.1" },
-        { id: "gpt-4.1-mini", name: "GPT-4.1 Mini" },
-        { id: "gpt-4.1-nano", name: "GPT-4.1 Nano" },
-
-        { id: "o4-mini", name: "o4 Mini" },
-
-        { id: "gpt-4o", name: "GPT-4o" },
-        { id: "gpt-4o-mini", name: "GPT-4o Mini" },
-      ]
-    }
-
-    if (provider === "gemini") {
-      /*const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`, {
-        method: "GET",
-      })
-      if (!response.ok) return []
-      const data = await response.json()
-      return data.models.map((m: any) => ({
-        id: m.name.replace("models/", ""),
-        name: m.displayName || m.name.replace("models/", ""),
-      })) */
-      return [
-        { id: "gemini-2.5-pro", name: "Gemini 2.5 Pro" },
-        { id: "gemini-2.5-flash", name: "Gemini 2.5 Flash" },
-        { id: "gemini-2.5-flash-lite", name: "Gemini 2.5 Flash Lite" },
-
-        { id: "gemini-2.0-flash", name: "Gemini 2.0 Flash" },
-        { id: "gemini-2.0-flash-lite", name: "Gemini 2.0 Flash Lite" },
-
-        { id: "gemini-1.5-pro", name: "Gemini 1.5 Pro" },
-        { id: "gemini-1.5-flash", name: "Gemini 1.5 Flash" },
-      ]
-    }
-
-    if (provider === "claude") {
-      // Anthropic does not have a list models endpoint.
-      // Using a curated list of the most common/latest models.
-      return [
-        { id: "claude-3-7-sonnet-20250219", name: "Claude 3.7 Sonnet" },
-        { id: "claude-3-5-sonnet-20241022", name: "Claude 3.5 Sonnet" },
-        { id: "claude-3-5-haiku-20241022", name: "Claude 3.5 Haiku" },
-        { id: "claude-3-opus-20240229", name: "Claude 3 Opus" },
-      ]
-    }
-  } catch (error) {
-    console.error(`Failed to fetch models for ${provider}:`, error)
+/** Anthropic refuses browser requests without the last header. The key is the viewer's own. */
+export function claudeHeaders(key: string) {
+  return {
+    "x-api-key": key,
+    "anthropic-version": "2023-06-01",
+    "anthropic-dangerous-direct-browser-access": "true",
   }
-  return []
+}
+
+export function localEndpoint(value: string) {
+  const base = value.trim().replace(/\/+$/, "")
+  return /^https?:\/\//.test(base) ? base : `https://${base}`
+}
+
+/** Keys with this prefix exercise the sidebar without calling a provider. */
+export function isMockKey(key: string) {
+  return key.startsWith("test-")
+}
+
+/** Providers disagree on error shape: Ollama sends a string where the rest send an object. */
+export async function readJson(response: Response) {
+  const data = await response.json().catch(() => null)
+  if (!response.ok || !data || data.error) {
+    const message = typeof data?.error === "string" ? data.error : data?.error?.message
+    throw new Error(message || `The provider answered with status ${response.status}`)
+  }
+  return data
+}
+
+// OpenAI lists every model it has in one place, most of which cannot answer a text prompt.
+const OPENAI_TEXT = /^(gpt-|o\d|chatgpt-)/
+const OPENAI_OTHER = /audio|realtime|image|tts|transcribe|search|instruct|embedding|moderation|codex|live/
+
+/** Loads the models this key can use. Throws with the provider's own message if it is refused. */
+export async function fetchModels(provider: AIProvider, key: string): Promise<AIModel[]> {
+  if (!key || isMockKey(key)) return DEFAULT_MODELS[provider]
+
+  if (provider === "local") {
+    const data = await readJson(await fetch(`${localEndpoint(key)}/api/tags`))
+    return (data.models ?? []).map((m: { name: string }) => ({ id: m.name, name: m.name }))
+  }
+
+  if (provider === "openai") {
+    const headers = { Authorization: `Bearer ${key}` }
+    const data = await readJson(await fetch("https://api.openai.com/v1/models", { headers }))
+    return (data.data as { id: string; created: number }[])
+      .filter((m) => OPENAI_TEXT.test(m.id) && !OPENAI_OTHER.test(m.id))
+      .sort((a, b) => b.created - a.created)
+      .map((m) => ({ id: m.id, name: m.id }))
+  }
+
+  if (provider === "claude") {
+    const headers = claudeHeaders(key)
+    const data = await readJson(await fetch("https://api.anthropic.com/v1/models?limit=100", { headers }))
+    return (data.data as { id: string; display_name?: string }[]).map((m) => ({
+      id: m.id,
+      name: m.display_name || m.id,
+    }))
+  }
+
+  const headers = { "x-goog-api-key": key }
+  const url = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000"
+  const data = await readJson(await fetch(url, { headers }))
+  return (data.models as { name: string; displayName?: string; supportedGenerationMethods?: string[] }[])
+    .map((m) => ({ ...m, id: m.name.replace("models/", "") }))
+    .filter(
+      (m) =>
+        m.id.startsWith("gemini-") &&
+        m.supportedGenerationMethods?.includes("generateContent") &&
+        !/image|tts|audio|live|embedding|robotics|computer-use/.test(m.id)
+    )
+    .map((m) => ({ id: m.id, name: m.displayName || m.id }))
+}
+
+/** The saved choice if it still exists, then our default, then whatever the provider offers. */
+export function pickModel(provider: AIProvider, models: AIModel[], saved?: string): string {
+  const has = (id?: string) => models.some((m) => m.id === id)
+  if (saved && has(saved)) return saved
+  return DEFAULT_MODELS[provider].find((m) => has(m.id))?.id ?? models[0]?.id ?? ""
 }
