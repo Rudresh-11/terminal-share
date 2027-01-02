@@ -1,7 +1,18 @@
 "use client"
 
 import { useEffect, useState } from "react"
-import { Sparkles, Loader2, Terminal, ChevronRight, Bot, ArrowUpLeft, Settings, MessagesSquare } from "lucide-react"
+import {
+  Sparkles,
+  Loader2,
+  Terminal,
+  ChevronRight,
+  Bot,
+  ArrowUpLeft,
+  Settings,
+  MessagesSquare,
+  Users,
+  SlidersHorizontal,
+} from "lucide-react"
 import { Sidebar, SidebarContent, SidebarFooter, SidebarHeader, SidebarGroup } from "@/components/ui/sidebar"
 import {
   Select,
@@ -17,6 +28,8 @@ import { Input } from "@/components/ui/input"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import AISettings from "./ai-settings"
 import SessionChat from "./session-chat"
+import SessionPeople from "./session-people"
+import SessionSettings from "./session-settings"
 import { useSessionPresence } from "@/hooks/use-session-presence"
 import { PROVIDERS, useAIConfig, type AIProvider } from "@/hooks/use-ai-config"
 import { generateCommand } from "@/lib/ai-service"
@@ -35,11 +48,18 @@ type AIMessage = {
   command: string
 }
 
-type SidebarTab = "ai" | "chat"
+type SidebarTab = "ai" | "chat" | "people" | "settings"
+
+const TABS = {
+  ai: { label: "AI", title: "AI Assistant", icon: Bot },
+  chat: { label: "Chat", title: "Chat", icon: MessagesSquare },
+  people: { label: "People", title: "People", icon: Users },
+  settings: { label: "Settings", title: "Settings", icon: SlidersHorizontal },
+} satisfies Record<SidebarTab, { label: string; title: string; icon: typeof Bot }>
 
 export default function AISidebar({ sessionCode }: Props) {
   const { config, setProvider, setModel } = useAIConfig()
-  const { messages: chatMessages, readOnly, system } = useSessionPresence()
+  const { messages: chatMessages, participants, isHost, canType, readOnly, system } = useSessionPresence()
   const [tab, setTab] = useState<SidebarTab>("ai")
   const [seenMessages, setSeenMessages] = useState(0)
   const [prompt, setPrompt] = useState("")
@@ -110,14 +130,24 @@ export default function AISidebar({ sessionCode }: Props) {
   // screen counts as read, so the badge only ever reflects the AI tab.
   const unreadCount = tab === "chat" ? 0 : Math.max(0, chatMessages.length - seenMessages)
 
+  const requests = isHost ? participants.filter((person) => person.asking).length : 0
+  const badges: Record<SidebarTab, number> = {
+    ai: 0,
+    chat: unreadCount,
+    people: tab === "people" ? 0 : requests,
+    settings: 0,
+  }
+  const TabIcon = TABS[tab].icon
+  const cannotType = readOnly ? "This session is read-only" : "Ask the host to let you type first"
+
   const openTab = (next: SidebarTab) => {
     setTab(next)
     setSeenMessages(chatMessages.length)
   }
 
   const executeCommand = (command: string, exec: boolean = true) => {
-    if (readOnly) {
-      toast.error("This session is read-only — the host disabled remote input")
+    if (!canType) {
+      toast.error(cannotType)
       return
     }
 
@@ -138,15 +168,11 @@ export default function AISidebar({ sessionCode }: Props) {
       <SidebarHeader className="space-y-3 border-b border-border px-4 py-3">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
-            {tab === "ai" ? (
-              <Bot className="h-4 w-4 text-primary" />
-            ) : (
-              <MessagesSquare className="h-4 w-4 text-primary" />
-            )}
+            <TabIcon className="h-4 w-4 text-primary" />
             <div className="flex flex-col">
-              <span className="text-sm font-medium">{tab === "ai" ? "AI Assistant" : "Session Chat"}</span>
-              <span className="text-[10px] tracking-wide text-muted-foreground uppercase">
-                {tab === "ai" ? PROVIDER_NAMES[config.provider] : `session ${sessionCode}`}
+              <span className="text-sm font-medium">{TABS[tab].title}</span>
+              <span className="text-xs text-muted-foreground">
+                {tab === "ai" ? PROVIDER_NAMES[config.provider] : `Session ${sessionCode}`}
               </span>
             </div>
           </div>
@@ -165,33 +191,42 @@ export default function AISidebar({ sessionCode }: Props) {
         </div>
 
         <div className="flex items-center gap-1 rounded-md bg-muted/50 p-1">
-          <Button
-            type="button"
-            size="sm"
-            variant={tab === "ai" ? "default" : "ghost"}
-            className="h-7 flex-1 text-xs"
-            onClick={() => openTab("ai")}
-          >
-            AI
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant={tab === "chat" ? "default" : "ghost"}
-            className="h-7 flex-1 gap-1.5 text-xs"
-            onClick={() => openTab("chat")}
-          >
-            Chat
-            {unreadCount > 0 && tab !== "chat" && (
-              <span className="rounded-full bg-primary px-1.5 text-[10px] text-primary-foreground">{unreadCount}</span>
-            )}
-          </Button>
+          {(Object.keys(TABS) as SidebarTab[]).map((name) => (
+            <Button
+              key={name}
+              type="button"
+              size="sm"
+              variant={tab === name ? "default" : "ghost"}
+              aria-pressed={tab === name}
+              className="h-7 flex-1 gap-1.5 px-2 text-xs"
+              onClick={() => openTab(name)}
+            >
+              {TABS[name].label}
+              {badges[name] > 0 && (
+                <span className="rounded-full bg-primary px-1.5 text-[10px] text-primary-foreground">
+                  {badges[name]}
+                </span>
+              )}
+            </Button>
+          ))}
         </div>
       </SidebarHeader>
 
       {tab === "chat" && (
         <SidebarContent className="min-h-0 overflow-hidden">
           <SessionChat />
+        </SidebarContent>
+      )}
+
+      {tab === "people" && (
+        <SidebarContent className="min-h-0 overflow-hidden">
+          <SessionPeople />
+        </SidebarContent>
+      )}
+
+      {tab === "settings" && (
+        <SidebarContent className="min-h-0 overflow-hidden">
+          <SessionSettings />
         </SidebarContent>
       )}
 
@@ -244,8 +279,8 @@ export default function AISidebar({ sessionCode }: Props) {
                             <Button
                               size="sm"
                               className="flex-1 gap-2"
-                              disabled={readOnly}
-                              title={readOnly ? "This session is read-only" : undefined}
+                              disabled={!canType}
+                              title={canType ? undefined : cannotType}
                               onClick={() => executeCommand(msg.command)}
                             >
                               <Terminal className="max-h-3.5 max-w-3.5" />
@@ -255,8 +290,8 @@ export default function AISidebar({ sessionCode }: Props) {
                               size="sm"
                               variant={"outline"}
                               className="flex-1 gap-2"
-                              disabled={readOnly}
-                              title={readOnly ? "This session is read-only" : undefined}
+                              disabled={!canType}
+                              title={canType ? undefined : cannotType}
                               onClick={() => executeCommand(msg.command, false)}
                             >
                               <ArrowUpLeft className="max-h-3.5 max-w-3.5" />

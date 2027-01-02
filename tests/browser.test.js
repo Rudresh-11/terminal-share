@@ -49,7 +49,7 @@ async function openPage(t, url, viewport = { width: 1280, height: 760 }, prepare
 
 const share = (t, args = []) => startAgent(t, proxy.url, ["--frontend", SITE, ...args])
 const screen = (page) => page.locator(".xterm-rows").innerText()
-const typed = (page) => page.getByRole("button", { name: /^Leave/ }).waitFor()
+const typed = (page) => page.getByText(/^(You can type|Ask to type|View only)$/).waitFor()
 
 async function command(page, text) {
   await page.locator(".xterm-helper-textarea").focus()
@@ -73,8 +73,8 @@ test("the homepage, share preview and not-found page work", async (t) => {
 })
 
 test("a link without its key asks for the key, then opens the terminal", async (t) => {
-  const { link, key } = await share(t)
-  const page = await openPage(t, link.split("#")[0])
+  const { invite, key } = await share(t, ["--allow-typing"])
+  const page = await openPage(t, invite.split("#")[0])
   await page.getByPlaceholder("access key").fill(key)
   await page.getByRole("button", { name: "Join Session" }).click()
   await typed(page)
@@ -84,7 +84,7 @@ test("a link without its key asks for the key, then opens the terminal", async (
 })
 
 test("the terminal follows its window, and a phone sees the same grid", async (t) => {
-  const { link } = await share(t)
+  const { link, invite } = await share(t)
   const desktop = await openPage(t, link)
   await typed(desktop)
   await command(desktop, printWidth("A"))
@@ -99,7 +99,7 @@ test("the terminal follows its window, and a phone sees the same grid", async (t
   const wide = Number((await shows(desktop, /B(\d+)/))[1])
   assert.ok(wide > narrow + 20, `${narrow} then ${wide} columns`)
 
-  const phone = await openPage(t, link, { width: 375, height: 700 })
+  const phone = await openPage(t, invite, { width: 375, height: 700 })
   await shows(phone, /B\d+/)
   await command(desktop, printWidth("C"))
   assert.equal(Number((await shows(phone, /C(\d+)/))[1]), wide)
@@ -125,6 +125,57 @@ test("a viewer reconnects, and nothing typed while offline runs later", async (t
   await shows(page, /after2/)
   assert.doesNotMatch(await screen(page), /ghost/)
   assert.match(await screen(page), /before2/)
+})
+
+test("a guest asks to type, and the host sees them, allows them and removes them", async (t) => {
+  const { link, invite } = await share(t)
+  const host = await openPage(t, link)
+  await typed(host)
+  // The address bar must be safe to copy, and a refresh must still be the host.
+  await host.waitForURL(invite)
+  await host.getByRole("button", { name: "People", exact: true }).click()
+  await host.reload()
+  await host.getByText("You can type", { exact: true }).waitFor()
+
+  assert.equal(host.url(), invite)
+
+  const guest = await openPage(t, invite)
+  await typed(guest)
+  assert.equal(await guest.getByRole("button", { name: /^Stop/ }).count(), 0)
+  await command(guest, printTwo("sneaky"))
+  await guest.getByText("You're watching only").waitFor()
+
+  await guest.getByRole("button", { name: "Ask to type" }).click()
+  await host.getByRole("button", { name: /^People 1$/ }).click()
+  const people = host.getByRole("list", { name: "People in this session" })
+  await people.getByText("Wants to type").waitFor()
+  await people.getByRole("button", { name: "Let them type" }).click()
+  await guest.getByText("You can type", { exact: true }).waitFor()
+
+  await command(guest, printTwo("hello"))
+  await host.getByText(/is typing$/).waitFor()
+  await shows(host, /hello2/)
+  assert.doesNotMatch(await screen(host), /sneaky/)
+
+  await host.getByRole("button", { name: "Settings", exact: true }).click()
+  await host.getByRole("switch", { name: "Everyone can chat" }).click()
+  await guest.getByRole("button", { name: "Chat", exact: true }).click()
+  await guest.getByPlaceholder("The host turned off chat").waitFor()
+
+  await guest.mouse.move(300, 300)
+  await guest.mouse.move(320, 320)
+  const cursor = host.locator("svg path[d^='M3 2.5']")
+  await cursor.waitFor()
+  await host.getByRole("button", { name: "Show other people's cursors" }).click()
+  await cursor.waitFor({ state: "detached" })
+
+  await host.getByRole("button", { name: "People", exact: true }).click()
+  await people.getByRole("button", { name: /^Remove / }).click()
+  await people.getByRole("button", { name: "Remove", exact: true }).click()
+  await guest.getByText("You were removed").waitFor()
+  await guest.reload()
+  await guest.getByText("You were removed").waitFor()
+  assert.deepEqual([...host.errors, ...guest.errors], [])
 })
 
 const answer = JSON.stringify({ response: "Prints a word.", command: printTwo("executed") })

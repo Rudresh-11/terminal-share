@@ -175,41 +175,44 @@ function KeyScene({ c }: SceneProps) {
 }
 
 function ControlScene({ c }: SceneProps) {
-  const left = c > 0.5
-  const leaving = span(c, 0.35, 0.5)
+  const allowed = c > 0.55
+  const people = [
+    { who: OTTER, status: "Host", on: true },
+    {
+      who: FOX,
+      status: allowed ? (c > 0.72 ? "Typing…" : "Can type") : c > 0.25 ? "Wants to type" : "Watching",
+      on: allowed,
+    },
+    { who: HERON, status: "Watching", on: false },
+  ]
   return (
     <div className="font-sans">
-      <p className="text-sm text-muted-foreground">Watching now, longest first</p>
-      <ul className="relative mt-4 h-60">
-        {[OTTER, FOX, HERON].map((who, i) => {
-          const gone = i === 0 ? leaving : 0
-          const controls = left ? i === 1 : i === 0
-          return (
-            <li
-              key={who.nickname}
-              className="absolute inset-x-0 flex h-16 items-center justify-between border bg-card px-4 text-sm"
-              style={{
-                top: i * 76 - (i > 0 ? span(c, 0.5, 0.65) * 76 : 0),
-                opacity: 1 - gone,
-                transform: `translateX(${gone * 40}%)`,
-              }}
-            >
-              <span className="flex items-center gap-3">
-                <span className="size-2.5 rounded-full" style={{ backgroundColor: who.color }} />
+      <p className="text-sm text-muted-foreground">People in this session</p>
+      <ul className="mt-4 space-y-3">
+        {people.map(({ who, status, on }, i) => (
+          <li key={who.nickname} className="flex h-16 items-center justify-between border bg-card px-4 text-sm">
+            <span className="flex items-center gap-3">
+              <span className="size-2.5 rounded-full" style={{ backgroundColor: who.color }} />
+              <span className="leading-tight">
                 {who.nickname}
+                <span className="mt-1 block text-xs text-muted-foreground">{status}</span>
               </span>
-              {controls && (
-                <span className="flex items-center gap-1.5 text-green-400">
-                  <ShieldCheck className="size-4" /> In control
-                </span>
-              )}
-            </li>
-          )
-        })}
+            </span>
+            {i === 0 ? (
+              <ShieldCheck className="size-4 text-green-400" />
+            ) : (
+              <span
+                className={cn(
+                  "flex h-5 w-9 items-center rounded-full px-0.5 transition-colors",
+                  on ? "justify-end bg-green-500" : "bg-input"
+                )}
+              >
+                <span className="size-4 rounded-full bg-white" />
+              </span>
+            )}
+          </li>
+        ))}
       </ul>
-      <p className="text-sm" style={{ opacity: span(c, 0.68, 0.82) }}>
-        amber-fox can now stop the session.
-      </p>
     </div>
   )
 }
@@ -217,7 +220,7 @@ function ControlScene({ c }: SceneProps) {
 const SCENES = [
   {
     title: "Everyone's hands on one shell",
-    body: "Every viewer sees the same output and can type into the same prompt. Named cursors show who is pointing at what.",
+    body: "Every viewer sees the same output and, if you let them, types into the same prompt. You can always see who is typing and who is pointing at what.",
     Panel: CursorsScene,
   },
   {
@@ -236,8 +239,8 @@ const SCENES = [
     Panel: KeyScene,
   },
   {
-    title: "Someone is always in control",
-    body: "The viewer who has watched longest can stop the session. When they leave, control passes to the next in line.",
+    title: "You decide who types",
+    body: "People join to watch, and ask when they want to type. Allow them one by one, take it back at any time, remove someone or lock the session.",
     Panel: ControlScene,
   },
 ]

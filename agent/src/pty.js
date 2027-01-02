@@ -59,11 +59,6 @@ function spawnShell(options) {
     terminal.log("debug", `pty → socket: ${data.length} bytes`, options);
 
     sendOutput(data);
-
-    if (options && options.tail) {
-      const c = terminal.c
-      process.stdout.write(`${c.gray}${data}${c.reset}`);
-    }
   });
 
   state.ptyProcess.onExit(({ exitCode }) => {

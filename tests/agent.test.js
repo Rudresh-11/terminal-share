@@ -9,10 +9,15 @@ import {
 async function sessionWithShell(t, url, args) {
   const agent = await startAgent(t, url, args)
   const viewer = await connect(t, url)
-  const joined = await join(viewer, agent.code, agent.key)
+  const joined = await join(viewer, agent.code, agent.key, agent)
   await until(() => viewer.output(), "the shell to start")
   const type = (data) => viewer.emit("terminal-input", { sessionId: agent.code, data })
   return { agent, viewer, joined, type }
+}
+
+async function settleInput(viewer, agent) {
+  viewer.emit("terminal-input", { sessionId: agent.code, data: `${printTwo("settled")}\r` })
+  await until(() => /settled2/.test(viewer.output()), "the shell to catch up")
 }
 
 test("runs commands at the size the viewer in control sets", async (t) => {
@@ -23,10 +28,30 @@ test("runs commands at the size the viewer in control sets", async (t) => {
 
   const phone = await connect(t, url)
   await join(phone, agent.code, agent.key)
+  viewer.emit("host-action", { sessionId: agent.code, action: "write", id: phone.id, value: true })
+  await until(() => phone.last("presence-update")?.write, "the phone to be allowed to type")
   phone.emit("resize", { sessionId: agent.code, cols: 40, rows: 20 })
   assert.equal(await shellWidth(phone, agent.code, "B"), 110)
 
   assert.ok(joined.system.os && joined.system.shell)
+})
+
+test("only people the host allows can type, and the invite link has no host key", async (t) => {
+  const { url } = await startRelay(t)
+  const { agent, viewer } = await sessionWithShell(t, url)
+  assert.ok(!agent.invite.includes(agent.hostKey))
+
+  const guest = await connect(t, url)
+  await join(guest, agent.code, agent.key)
+  const type = (data) => guest.emit("terminal-input", { sessionId: agent.code, data })
+  type(`${printTwo("early")}\r`)
+  await settleInput(viewer, agent)
+  assert.doesNotMatch(guest.output(), /early/)
+
+  viewer.emit("host-action", { sessionId: agent.code, action: "write", id: guest.id, value: true })
+  await until(() => guest.last("presence-update")?.write, "the guest to be allowed")
+  type(`${printTwo("later")}\r`)
+  await until(() => /later2/.test(viewer.output()), "the guest's command to run")
 })
 
 test("says so when the shell exits, and Enter starts another", async (t) => {
@@ -52,7 +77,7 @@ test("keeps the same shell, and its output, through a lost connection", async (t
   const proxy = await startProxy(t, relay.port)
   const agent = await startAgent(t, proxy.url)
   const viewer = await connect(t, relay.url)
-  await join(viewer, agent.code, agent.key)
+  await join(viewer, agent.code, agent.key, agent)
   const type = (data) => viewer.emit("terminal-input", { sessionId: agent.code, data })
   await shellWidth(viewer, agent.code, "ready")
 

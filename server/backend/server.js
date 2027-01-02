@@ -51,6 +51,10 @@ const MAX_VIEWERS_PER_SESSION = Number(process.env.MAX_VIEWERS_PER_SESSION || 50
 // A paste arrives from the client in chunks well under this.
 const MAX_INPUT_LENGTH = 64 * 1024;
 const MAX_TOKEN_LENGTH = 128;
+// People remembered per session, so a refresh keeps what the host allowed them.
+const MAX_MEMBERS = 500;
+// How often others are told that somebody is still typing.
+const TYPING_INTERVAL_MS = 700;
 const MAX_COLS = 1000;
 const MAX_ROWS = 500;
 
@@ -65,6 +69,8 @@ const RATE_LIMITS = {
   "chat-message": { burst: 10, perSecond: 2 },
   resize: { burst: 30, perSecond: 15 },
   cursor: { burst: 80, perSecond: 40 },
+  "request-write": { burst: 5, perSecond: 0.5 },
+  "host-action": { burst: 40, perSecond: 10 },
   "terminal-input": { burst: 500, perSecond: 250 },
 };
 
@@ -116,13 +122,34 @@ function participantList(session) {
   return Array.from(session.participants.values());
 }
 
-// Control of the session belongs to whoever has been watching longest. participants is
-// a Map, so its insertion order *is* join order: the first key is the earliest viewer
-// still present, and deleting anyone leaves the rest of the queue intact. A viewer who
-// joins later goes to the back and only inherits control if everyone ahead leaves.
+// Whether a viewer may type. Agents that send a host key let the host decide; sessions
+// from older agents have nobody to ask, so there everyone may, as before.
+function canWrite(session, participant) {
+  if (!participant || session.readOnly) return false;
+  return participant.host || participant.write || session.policy.write;
+}
+
+// The one viewer whose window sets the shell's size: the host, or failing that whoever has
+// been here longest of those who may type. participants is a Map, so its insertion order
+// *is* join order.
 function controllerId(session) {
-  const first = session.participants.keys().next();
-  return first.done ? null : first.value;
+  const everyone = participantList(session);
+  if (!session.hostKey) return everyone[0]?.id ?? null;
+  return (everyone.find((p) => p.host) || everyone.find((p) => canWrite(session, p)))?.id ?? null;
+}
+
+// Programs ask the terminal questions, and the viewer's terminal answers by itself. Mouse
+// and focus reports arrive the same way. None of it is somebody typing.
+const TERMINAL_REPORT = /^(?:\x1b\[[?>=]?[\d;]*[cnRy]|\x1b\[\?[\d;]*\$y|\x1b\[<[\d;]+[mM]|\x1b\[M[^]{3}|\x1b\[[IO]|\x1b[\]P][^]*)+$/;
+
+// What the relay remembers about a browser in this session. Keyed by the random id each
+// browser keeps to itself, which is never sent to anybody else.
+function remember(session, clientId, changes) {
+  if (!clientId) return;
+  const member = { ...session.members.get(clientId), ...changes };
+  session.members.delete(clientId);
+  session.members.set(clientId, member);
+  if (session.members.size > MAX_MEMBERS) session.members.delete(session.members.keys().next().value);
 }
 
 function announceController(sessionId, session) {
@@ -213,12 +240,6 @@ function readSessionPayload(payload) {
     sessionId: typeof payload?.sessionId === "string" ? payload.sessionId : null,
     token: typeof token === "string" && token && token.length <= MAX_TOKEN_LENGTH ? token : null,
   };
-}
-
-// Read-only is the host's call, so it is enforced here rather than in the viewer UI:
-// hiding the buttons would still leave the events reachable from a console.
-function isWriteBlocked(session, socket) {
-  return Boolean(session.readOnly) && socket.role !== "agent";
 }
 
 function appendHistory(session, data) {
@@ -314,6 +335,9 @@ io.on("connection", (socket) => {
     const readOnly = typeof payload === "object" && payload ? Boolean(payload.readOnly) : false;
     const secret = payload?.hostSecret;
     const hostSecret = typeof secret === "string" && secret && secret.length <= MAX_TOKEN_LENGTH ? secret : null;
+    // In the host's own link only. A viewer who presents it gets the host's controls.
+    const ownKey = payload?.hostKey;
+    const hostKey = typeof ownKey === "string" && ownKey && ownKey.length <= MAX_TOKEN_LENGTH ? ownKey : null;
 
     if (!/^\d{6}$/.test(sessionId || "")) return;
 
@@ -349,6 +373,9 @@ io.on("connection", (socket) => {
         agentSocketId: socket.id,
         token,
         hostSecret,
+        hostKey,
+        policy: { write: !hostKey || payload?.allowTyping === true, chat: true, cursors: true, locked: false },
+        members: new Map(), // browser id -> { write, removed }
         readOnly,
         system: cleanSystem(payload?.system),
         size: null, // { cols, rows } of the shared shell, once known
@@ -357,7 +384,7 @@ io.on("connection", (socket) => {
         viewers: 0,
         history: [],
         historyBytes: 0,
-        participants: new Map(), // socket.id -> { id, nickname, color }, in join order
+        participants: new Map(), // socket.id -> { id, nickname, color, host, write, asking }, in join order
         announcedController: null,
         emptyTimer: null,
         chat: [],
@@ -407,6 +434,22 @@ io.on("connection", (socket) => {
       return;
     }
 
+    const clientId =
+      typeof identity?.id === "string" && identity.id && identity.id.length <= MAX_TOKEN_LENGTH ? identity.id : null;
+    const member = session.members.get(clientId);
+    const host = Boolean(session.hostKey) && safeEqual(session.hostKey, payload.hostKey);
+
+    if (!host && (member?.removed || (session.policy.locked && !member))) {
+      socket.emit("session-joined", {
+        status: "error",
+        reason: member?.removed ? "removed" : "locked",
+        message: member?.removed
+          ? "The host removed you from this session"
+          : "The host has locked this session, so nobody new can join",
+      });
+      return;
+    }
+
     // Joining again, or moving to another session, first leaves the old one. Otherwise the
     // viewer is counted twice, or stays behind holding control of a session it left.
     leaveSession(socket);
@@ -424,6 +467,7 @@ io.on("connection", (socket) => {
 
     socket.sessionId = sessionId;
     socket.role = "viewer";
+    socket.clientId = clientId;
 
     socket.emit("session-joined", {
       status: "success",
@@ -444,7 +488,11 @@ io.on("connection", (socket) => {
       id: socket.id,
       nickname: cleanText(identity?.nickname, MAX_NICKNAME_LENGTH) || "guest",
       color: cleanColor(identity?.color),
+      host,
+      write: !host && Boolean(member?.write),
+      asking: false,
     };
+    remember(session, clientId, {});
 
     session.participants.set(socket.id, participant);
 
@@ -455,6 +503,8 @@ io.on("connection", (socket) => {
       participants: participantList(session),
       you: participant.id,
       controller: controllerId(session),
+      managed: Boolean(session.hostKey),
+      policy: session.policy,
     });
     socket.emit("chat-history", { messages: session.chat });
     socket.to(sessionId).emit("presence-join", { participant });
@@ -473,11 +523,18 @@ io.on("connection", (socket) => {
   // Live cursor positions, sent as fractions of the terminal box so they land in
   // the right place on viewports of different sizes. Volatile: a dropped cursor
   // frame is replaced by the next one a few milliseconds later, so none are queued.
-  on("cursor", ({ sessionId, x, y }) => {
+  on("cursor", ({ sessionId, x, y, hidden }) => {
     if (socket.sessionId !== sessionId) return;
 
     const session = activeSessions.get(sessionId);
     if (!session || !session.participants.has(socket.id)) return;
+
+    if (hidden === true) {
+      socket.to(sessionId).emit("cursor-hide", { id: socket.id });
+      return;
+    }
+
+    if (!session.policy.cursors) return;
 
     if (typeof x !== "number" || typeof y !== "number" || !Number.isFinite(x) || !Number.isFinite(y)) return;
 
@@ -495,7 +552,7 @@ io.on("connection", (socket) => {
     if (!session) return;
 
     const participant = session.participants.get(socket.id);
-    if (!participant) return;
+    if (!participant || (!session.policy.chat && !participant.host)) return;
 
     const body = cleanText(text, MAX_MESSAGE_LENGTH);
     if (!body) return;
@@ -529,7 +586,63 @@ io.on("connection", (socket) => {
     if (!clean) return;
 
     participant.nickname = clean;
-    io.to(sessionId).emit("presence-update", { id: participant.id, nickname: clean });
+    io.to(sessionId).emit("presence-update", participant);
+  });
+
+  // A viewer asking the host to let them type, or taking the request back.
+  on("request-write", ({ sessionId, asking }) => {
+    if (socket.sessionId !== sessionId) return;
+
+    const session = activeSessions.get(sessionId);
+    const participant = session?.participants.get(socket.id);
+    if (!participant || !session.hostKey || session.readOnly || canWrite(session, participant)) return;
+    if (participant.asking === Boolean(asking)) return;
+
+    participant.asking = Boolean(asking);
+    io.to(sessionId).emit("presence-update", participant);
+  });
+
+  // Everything only the host may do. Checked here, not in the page: hiding the buttons
+  // would still leave the events reachable from a console.
+  on("host-action", ({ sessionId, action, id, name, value }) => {
+    if (socket.sessionId !== sessionId) return;
+
+    const session = activeSessions.get(sessionId);
+    if (!session?.participants.get(socket.id)?.host) return;
+
+    const setWrite = (participant, write) => {
+      if (participant.host || (participant.write === write && !participant.asking)) return;
+      participant.write = write;
+      participant.asking = false;
+      remember(session, io.sockets.sockets.get(participant.id)?.clientId, { write });
+      io.to(sessionId).emit("presence-update", participant);
+    };
+    const target = typeof id === "string" ? session.participants.get(id) : null;
+
+    if (action === "write" && target) {
+      setWrite(target, value === true);
+    } else if (action === "remove" && target && !target.host) {
+      const clientId = io.sockets.sockets.get(target.id)?.clientId;
+      remember(session, clientId, { write: false, removed: true });
+      // Every tab that browser has open here, or removing one would achieve nothing.
+      for (const participant of participantList(session)) {
+        const viewer = io.sockets.sockets.get(participant.id);
+        if (!viewer || participant.host) continue;
+        if (participant !== target && (!clientId || viewer.clientId !== clientId)) continue;
+        viewer.emit("removed");
+        leaveSession(viewer);
+      }
+    } else if (action === "policy" && Object.hasOwn(session.policy, name) && typeof value === "boolean") {
+      session.policy[name] = value;
+      io.to(sessionId).emit("policy", session.policy);
+    } else if (action === "stop-typing") {
+      session.policy.write = false;
+      for (const [clientId, member] of session.members) if (member.write) remember(session, clientId, { write: false });
+      participantList(session).forEach((participant) => setWrite(participant, false));
+      io.to(sessionId).emit("policy", session.policy);
+    }
+
+    announceController(sessionId, session);
   });
 
   // Relay terminal output from Agent -> Web
@@ -554,9 +667,14 @@ io.on("connection", (socket) => {
     if (typeof data !== "string" || !data || data.length > MAX_INPUT_LENGTH) return;
 
     const session = activeSessions.get(sessionId);
-    if (!session || isWriteBlocked(session, socket)) return;
+    if (!session || !canWrite(session, session.participants.get(socket.id))) return;
 
     emitToAgent(session, "terminal-input", data);
+
+    const now = Date.now();
+    if (now - (socket.typedAt || 0) < TYPING_INTERVAL_MS || TERMINAL_REPORT.test(data)) return;
+    socket.typedAt = now;
+    socket.volatile.to(sessionId).emit("typing", { id: socket.id });
   });
 
   socket.on("disconnect", () => {
@@ -591,7 +709,7 @@ io.on("connection", (socket) => {
     } else {
       // Resizing reshapes the host's own PTY, so it counts as a write. One shell has one
       // size: if every viewer could set it, a phone joining would shrink it for everybody.
-      if (isWriteBlocked(session, socket) || socket.id !== controllerId(session)) return;
+      if (session.readOnly || socket.id !== controllerId(session)) return;
       emitToAgent(session, "resize", { cols, rows });
     }
 
@@ -619,11 +737,12 @@ io.on("connection", (socket) => {
     const session = activeSessions.get(sessionId);
     if (!session) return;
 
-    // A host who shared a watch-only session did not hand over the kill switch.
-    if (isWriteBlocked(session, socket)) return;
-
-    // Only the viewer holding control may end the session for everyone.
-    if (socket.id !== controllerId(session)) return;
+    // Ending it for everyone is the host's call. A session from an older agent has no host
+    // in the browser, so there it falls to whoever has watched longest, unless read-only.
+    const allowed = session.hostKey
+      ? session.participants.get(socket.id)?.host
+      : !session.readOnly && socket.id === controllerId(session);
+    if (!allowed) return;
 
     emitToAgent(session, "force-stop");
 

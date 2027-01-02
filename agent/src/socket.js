@@ -23,6 +23,8 @@ function connect(options) {
       sessionId: config.sessionId,
       token: config.sessionKey,
       hostSecret: config.hostSecret,
+      hostKey: config.hostKey,
+      allowTyping: Boolean(options && options.allowTyping),
       // Lets the assistant write commands for this shell rather than guess at one.
       system: { os: config.osName, shell: config.shellName },
       readOnly: Boolean(options && options.readOnly),

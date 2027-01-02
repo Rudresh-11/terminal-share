@@ -3,14 +3,24 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react"
 
+import { toast } from "sonner"
+
 import { socket } from "@/lib/socket"
+import { loadPreferences, savePreferences, type Preferences } from "@/lib/preferences"
 import { loadIdentity, saveIdentity, type Identity } from "@/lib/identity"
 
 export type Participant = {
   id: string
   nickname: string
   color: string
+  host?: boolean
+  /** Allowed to type by the host, one by one. Use mayType to know whether they can. */
+  write?: boolean
+  asking?: boolean
 }
+
+/** What the host allows everybody. */
+export type Policy = { write: boolean; chat: boolean; cursors: boolean; locked: boolean }
 
 export type ChatMessage = {
   id: string
@@ -37,14 +47,27 @@ type PresenceValue = {
   /** Host started the agent with --read-only: viewers may watch but not write. */
   readOnly: boolean
   system: HostSystem | null
-  /** Longest-present viewer, who alone may stop the session. */
+  /** The viewer whose window sets the terminal's size. */
   controllerId: string | null
-  isController: boolean
+  /** The session has a host in charge. False for agents from before 1.2.0, where everyone may type. */
+  managed: boolean
+  isHost: boolean
+  canStop: boolean
+  canType: boolean
+  mayType: (participant: Participant) => boolean
+  policy: Policy
+  self: Participant | null
+  typingIds: string[]
+  hostAction: (action: string, details?: { id?: string; name?: string; value?: boolean }) => void
+  askToType: (asking: boolean) => void
+  preferences: Preferences
+  setPreference: (name: keyof Preferences, value: boolean) => void
   participants: Participant[]
   cursors: RemoteCursor[]
   messages: ChatMessage[]
   sendMessage: (text: string) => void
   sendCursor: (x: number, y: number) => void
+  hideCursor: () => void
   setNickname: (nickname: string) => void
 }
 
@@ -53,6 +76,14 @@ const PresenceContext = createContext<PresenceValue | null>(null)
 // One cursor frame every ~40ms is smooth to the eye and keeps a fast mouse from
 // flooding the relay with hundreds of events per second.
 const CURSOR_INTERVAL_MS = 40
+
+// The relay repeats itself every 700 ms while somebody types, so this rides over a gap.
+const TYPING_LINGER_MS = 1800
+
+// Before the relay has said otherwise, and for relays that never do.
+const OPEN_POLICY: Policy = { write: true, chat: true, cursors: true, locked: false }
+
+const EMPTY_TYPING: string[] = []
 
 export function SessionPresenceProvider({ sessionCode, children }: { sessionCode: string; children: React.ReactNode }) {
   const [identity, setIdentity] = useState<Identity>(loadIdentity)
@@ -63,9 +94,62 @@ export function SessionPresenceProvider({ sessionCode, children }: { sessionCode
   const [readOnly, setReadOnly] = useState(false)
   const [system, setSystem] = useState<HostSystem | null>(null)
   const [controllerId, setControllerId] = useState<string | null>(null)
+  const [managed, setManaged] = useState(false)
+  const [policy, setPolicy] = useState<Policy>(OPEN_POLICY)
+  const [typingIds, setTypingIds] = useState<string[]>(EMPTY_TYPING)
+  const [preferences, setPreferences] = useState<Preferences>(loadPreferences)
   const lastCursorSent = useRef(0)
+  const preferencesRef = useRef(preferences)
+  useEffect(() => {
+    preferencesRef.current = preferences
+  }, [preferences])
+
+  const hostAction = useCallback<PresenceValue["hostAction"]>(
+    (action, details) => {
+      if (!socket.connected) {
+        toast.error("Not connected right now. Try again once the session reconnects")
+        return
+      }
+      socket.emit("host-action", { sessionId: sessionCode, action, ...details })
+    },
+    [sessionCode]
+  )
 
   useEffect(() => {
+    // Kept beside the state because a toast needs the name of somebody who just changed.
+    const known = new Map<string, Participant>()
+    const typingTimers = new Map<string, ReturnType<typeof setTimeout>>()
+
+    const stopTyping = (id: string) => {
+      clearTimeout(typingTimers.get(id))
+      typingTimers.delete(id)
+      setTypingIds((prev) => (prev.includes(id) ? prev.filter((other) => other !== id) : prev))
+    }
+
+    const onTyping = ({ id }: { id: string }) => {
+      if (!known.has(id)) return
+      clearTimeout(typingTimers.get(id))
+      typingTimers.set(
+        id,
+        setTimeout(() => stopTyping(id), TYPING_LINGER_MS)
+      )
+      setTypingIds((prev) => (prev.includes(id) ? prev : [...prev, id]))
+    }
+
+    const announceRequest = (person: Participant) => {
+      const id = `asking-${person.id}`
+      if (!person.asking || !known.get(socket.id ?? "")?.host) {
+        toast.dismiss(id)
+        return
+      }
+      toast(`${person.nickname} wants to type`, {
+        id,
+        duration: Infinity,
+        action: { label: "Let them type", onClick: () => hostAction("write", { id: person.id, value: true }) },
+        cancel: { label: "Not now", onClick: () => hostAction("write", { id: person.id, value: false }) },
+      })
+    }
+
     const onSessionJoined = ({
       status,
       readOnly: locked,
@@ -84,11 +168,21 @@ export function SessionPresenceProvider({ sessionCode, children }: { sessionCode
       participants: list,
       you,
       controller,
+      managed: hasHost,
+      policy: rules,
     }: {
       participants: Participant[]
       you: string
       controller: string | null
+      managed?: boolean
+      policy?: Policy
     }) => {
+      known.clear()
+      list.forEach((person) => known.set(person.id, person))
+      list.forEach(announceRequest)
+      setManaged(Boolean(hasHost))
+      setPolicy(rules ?? OPEN_POLICY)
+      setTypingIds(EMPTY_TYPING)
       setParticipants(list)
       // After a reconnect this is a fresh list, and ids in the old cursors are stale.
       setCursors({})
@@ -99,11 +193,12 @@ export function SessionPresenceProvider({ sessionCode, children }: { sessionCode
     const onControllerChanged = ({ id }: { id: string | null }) => setControllerId(id)
 
     const onPresenceJoin = ({ participant }: { participant: Participant }) => {
+      known.set(participant.id, participant)
+      if (preferencesRef.current.announcePeople) toast.info(`${participant.nickname} joined`)
       setParticipants((prev) => [...prev.filter((p) => p.id !== participant.id), participant])
     }
 
-    const onPresenceLeave = ({ id }: { id: string }) => {
-      setParticipants((prev) => prev.filter((p) => p.id !== id))
+    const onCursorHide = ({ id }: { id: string }) => {
       setCursors((prev) => {
         if (!prev[id]) return prev
         const next = { ...prev }
@@ -112,9 +207,29 @@ export function SessionPresenceProvider({ sessionCode, children }: { sessionCode
       })
     }
 
-    const onPresenceUpdate = ({ id, nickname }: { id: string; nickname: string }) => {
-      setParticipants((prev) => prev.map((p) => (p.id === id ? { ...p, nickname } : p)))
+    const onPresenceLeave = ({ id }: { id: string }) => {
+      const name = known.get(id)?.nickname
+      known.delete(id)
+      toast.dismiss(`asking-${id}`)
+      if (name && preferencesRef.current.announcePeople) toast.info(`${name} left`)
+      stopTyping(id)
+      onCursorHide({ id })
+      setParticipants((prev) => prev.filter((p) => p.id !== id))
+    }
+
+    const onPresenceUpdate = (changes: Participant) => {
+      const { id, nickname } = changes
+      const person = { ...known.get(id), ...changes }
+      const wasAsking = known.get(id)?.asking
+      known.set(id, person)
+      if (person.asking || wasAsking) announceRequest(person)
+      setParticipants((prev) => prev.map((p) => (p.id === id ? person : p)))
       setMessages((prev) => prev.map((m) => (m.from === id ? { ...m, nickname } : m)))
+    }
+
+    const onPolicy = (rules: Policy) => {
+      setPolicy(rules)
+      if (!rules.cursors) setCursors({})
     }
 
     const onChatHistory = ({ messages: list }: { messages: ChatMessage[] }) => setMessages(list)
@@ -122,6 +237,9 @@ export function SessionPresenceProvider({ sessionCode, children }: { sessionCode
     const onCursorMove = (cursor: RemoteCursor) => setCursors((prev) => ({ ...prev, [cursor.id]: cursor }))
 
     const onSessionEnded = () => {
+      known.forEach((_, id) => toast.dismiss(`asking-${id}`))
+      known.clear()
+      setTypingIds(EMPTY_TYPING)
       setParticipants([])
       setCursors({})
       setControllerId(null)
@@ -136,6 +254,10 @@ export function SessionPresenceProvider({ sessionCode, children }: { sessionCode
     socket.on("chat-history", onChatHistory)
     socket.on("chat-message", onChatMessage)
     socket.on("cursor-move", onCursorMove)
+    socket.on("cursor-hide", onCursorHide)
+    socket.on("typing", onTyping)
+    socket.on("policy", onPolicy)
+    socket.on("removed", onSessionEnded)
     socket.on("session-ended", onSessionEnded)
 
     return () => {
@@ -148,9 +270,15 @@ export function SessionPresenceProvider({ sessionCode, children }: { sessionCode
       socket.off("chat-history", onChatHistory)
       socket.off("chat-message", onChatMessage)
       socket.off("cursor-move", onCursorMove)
+      socket.off("cursor-hide", onCursorHide)
+      socket.off("typing", onTyping)
+      socket.off("policy", onPolicy)
+      socket.off("removed", onSessionEnded)
       socket.off("session-ended", onSessionEnded)
+      typingTimers.forEach((timer) => clearTimeout(timer))
+      known.forEach((_, id) => toast.dismiss(`asking-${id}`))
     }
-  }, [])
+  }, [hostAction])
 
   const sendMessage = useCallback(
     (text: string) => {
@@ -164,9 +292,32 @@ export function SessionPresenceProvider({ sessionCode, children }: { sessionCode
   const sendCursor = useCallback(
     (x: number, y: number) => {
       const now = Date.now()
+      if (!preferencesRef.current.shareCursor) return
       if (!socket.connected || now - lastCursorSent.current < CURSOR_INTERVAL_MS) return
       lastCursorSent.current = now
       socket.emit("cursor", { sessionId: sessionCode, x, y })
+    },
+    [sessionCode]
+  )
+
+  const hideCursor = useCallback(() => {
+    if (socket.connected) socket.emit("cursor", { sessionId: sessionCode, hidden: true })
+  }, [sessionCode])
+
+  const setPreference = useCallback<PresenceValue["setPreference"]>(
+    (name, value) => {
+      const next = { ...preferencesRef.current, [name]: value }
+      preferencesRef.current = next
+      setPreferences(next)
+      savePreferences(next)
+      if (name === "shareCursor" && !value) hideCursor()
+    },
+    [hideCursor]
+  )
+
+  const askToType = useCallback(
+    (asking: boolean) => {
+      if (socket.connected) socket.emit("request-write", { sessionId: sessionCode, asking })
     },
     [sessionCode]
   )
@@ -186,9 +337,17 @@ export function SessionPresenceProvider({ sessionCode, children }: { sessionCode
 
   // Our own cursor is drawn by the browser, so it is filtered out of the remote list.
   const remoteCursors = useMemo(
-    () => Object.values(cursors).filter((cursor) => cursor.id !== selfId),
-    [cursors, selfId]
+    () => (preferences.showCursors ? Object.values(cursors).filter((cursor) => cursor.id !== selfId) : []),
+    [cursors, selfId, preferences.showCursors]
   )
+
+  const self = useMemo(() => participants.find((p) => p.id === selfId) ?? null, [participants, selfId])
+  const mayType = useCallback(
+    (person: Participant) => !readOnly && (!managed || policy.write || Boolean(person.host || person.write)),
+    [readOnly, managed, policy.write]
+  )
+  const isHost = Boolean(self?.host)
+  const isController = Boolean(selfId) && selfId === controllerId
 
   const value = useMemo<PresenceValue>(
     () => ({
@@ -197,12 +356,24 @@ export function SessionPresenceProvider({ sessionCode, children }: { sessionCode
       readOnly,
       system,
       controllerId,
-      isController: Boolean(selfId) && selfId === controllerId,
+      managed,
+      isHost,
+      canStop: managed ? isHost : isController && !readOnly,
+      canType: self !== null && mayType(self),
+      mayType,
+      policy,
+      self,
+      typingIds,
+      hostAction,
+      askToType,
+      preferences,
+      setPreference,
       participants,
       cursors: remoteCursors,
       messages,
       sendMessage,
       sendCursor,
+      hideCursor,
       setNickname,
     }),
     [
@@ -211,11 +382,23 @@ export function SessionPresenceProvider({ sessionCode, children }: { sessionCode
       readOnly,
       system,
       controllerId,
+      managed,
+      isHost,
+      isController,
+      mayType,
+      policy,
+      self,
+      typingIds,
+      hostAction,
+      askToType,
+      preferences,
+      setPreference,
       participants,
       remoteCursors,
       messages,
       sendMessage,
       sendCursor,
+      hideCursor,
       setNickname,
     ]
   )

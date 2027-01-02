@@ -1,20 +1,22 @@
 # Terminal Share
 
-Share your terminal in the browser. Run one command, send someone the link, and they see your shell live. They can type into it too, unless you share it read-only.
+Share your terminal in the browser. Run one command, send someone the link, and they see your shell live. You choose who else can type.
 
 ```bash
 npx @rudresh-11/termirror
 ```
 
-Send the whole `Live at` link it prints. Try the hosted site at [terminal-share-2.onrender.com](https://terminal-share-2.onrender.com). It sleeps when nobody is using it, so the first connection can take a few seconds.
+It prints two links. Open the **host link** yourself and keep it private. Send the **invite link** to everyone else. Try the hosted site at [terminal-share-2.onrender.com](https://terminal-share-2.onrender.com). It sleeps when nobody is using it, so the first connection can take a few seconds.
 
-**Anyone with the full link can run commands on your machine**, unless you start it with `--read-only`. Share it as carefully as you would a password.
+**Anyone you allow to type can run commands on your machine.** People with the invite link can only watch until you let them type, but your host link gives full control, so never share it.
 
 ## What you get
 
-- Live output and typing for everyone in the session, with the last 64 KB replayed to late joiners
-- `--read-only` sharing, enforced by the relay
-- Live cursors, nicknames and chat
+- Live output for everyone in the session, with the last 64 KB replayed to late joiners
+- Host controls, enforced by the relay: choose who can type, answer requests, remove people, turn off chat or cursors, and lock the session
+- See who is typing, and where everyone is pointing. Cursors can be hidden
+- Chat and nicknames
+- `--read-only` sharing, where nobody can type, and `--allow-typing`, where everyone can
 - An AI sidebar that writes commands for the host's shell, using your own OpenAI, Anthropic or Google key, or Ollama. Nothing runs until someone presses Execute
 - Sessions that survive a dropped connection: viewers rejoin on their own, and the host has 30 seconds to come back
 

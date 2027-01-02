@@ -27,7 +27,7 @@ test("malformed messages from strangers do not stop the relay", async (t) => {
   const { url, child } = await startRelay(t)
   const events = [
     "register-session", "join-session", "cursor", "chat-message", "nickname-change", "terminal-data",
-    "terminal-input", "resize", "agent-disconnected", "stop-session", "unknown-event",
+    "terminal-input", "resize", "agent-disconnected", "stop-session", "request-write", "host-action", "unknown-event",
   ]
   const payloads = [
     null, undefined, 0, "", true, [], {}, [null], { sessionId: null }, { sessionId: {} },
@@ -229,4 +229,155 @@ test("live session codes are not listed without the admin token", async (t) => {
   const ask = (token) => fetch(`${guarded.url}/sessions`, { headers: { "x-admin-token": token } })
   assert.equal((await ask("wrong")).status, 404)
   assert.equal((await ask("secret")).status, 200)
+})
+
+const HOST_KEY = "the-host-key"
+
+/** A session with a host in the browser and two guests, as agents from 1.2.0 on open it. */
+async function managedSession(t, options = {}) {
+  const { url } = await startRelay(t)
+  const agent = await startHost(t, url, { hostKey: HOST_KEY, ...options })
+  const host = await connect(t, url)
+  const [guest, other] = [await connect(t, url), await connect(t, url)]
+  await join(guest, CODE, KEY, { nickname: "guest", id: "guest-browser" })
+  await join(other, CODE, KEY, { nickname: "other", id: "other-browser" })
+  await join(host, CODE, KEY, { nickname: "host", hostKey: HOST_KEY })
+  const act = (from, action, details) => from.emit("host-action", { sessionId: CODE, action, ...details })
+  const type = (from, data) => from.emit("terminal-input", { sessionId: CODE, data })
+  const typed = async () => {
+    type(host, "|")
+    const count = host.sent = (host.sent ?? 0) + 1
+    await until(() => agent.all("terminal-input").filter((d) => d === "|").length === count, "input to arrive")
+    return agent.all("terminal-input").join("").replaceAll("|", "")
+  }
+  return { url, agent, host, guest, other, act, type, typed }
+}
+
+test("guests type only while the host allows it", async (t) => {
+  const { agent, host, guest, other, act, type, typed } = await managedSession(t)
+  type(guest, "a")
+  await settle(guest)
+  assert.equal(await typed(), "")
+
+  guest.emit("request-write", { sessionId: CODE, asking: true })
+  await until(() => host.last("presence-update")?.asking, "the request to reach the host")
+  assert.equal(host.last("presence-update").id, guest.id)
+
+  act(host, "write", { id: guest.id, value: true })
+  await until(() => guest.last("presence-update")?.write, "the guest to be allowed")
+  assert.equal(guest.last("presence-update").asking, false)
+  type(guest, "b")
+  type(other, "c")
+  await Promise.all([settle(guest), settle(other)])
+  assert.equal(await typed(), "b")
+
+  act(host, "policy", { name: "write", value: true })
+  await until(() => other.last("policy")?.write, "everyone to be allowed")
+  type(other, "d")
+  await settle(other)
+  assert.equal(await typed(), "bd")
+
+  act(host, "stop-typing")
+  await until(() => guest.last("presence-update")?.write === false && guest.last("policy").write === false, "typing to stop")
+  type(guest, "e")
+  type(other, "f")
+  await Promise.all([settle(guest), settle(other)])
+  assert.equal(await typed(), "bd")
+  assert.equal(agent.all("force-stop").length, 0)
+})
+
+test("guests cannot use the host's controls", async (t) => {
+  const { url, agent, host, guest, other, act } = await managedSession(t)
+  act(guest, "write", { id: guest.id, value: true })
+  act(guest, "policy", { name: "write", value: true })
+  act(guest, "remove", { id: other.id })
+  act(guest, "stop-typing")
+  guest.emit("stop-session", CODE)
+  guest.emit("resize", { sessionId: CODE, cols: 20, rows: 10 })
+  await settle(guest)
+  act(host, "remove", { id: host.id })
+  act(host, "policy", { name: "__proto__", value: true })
+  act(host, "policy", { name: "chat", value: "no" })
+  await settle(host)
+
+  assert.deepEqual(other.all("removed"), [])
+  assert.deepEqual(host.all("removed"), [])
+  assert.deepEqual(other.all("policy"), [])
+  assert.deepEqual(agent.all("resize"), [])
+  assert.equal(agent.all("force-stop").length, 0)
+
+  const fake = await connect(t, url)
+  await join(fake, CODE, KEY, { hostKey: "a-wrong-key!" })
+  await until(() => fake.last("presence-state"), "the people list")
+  const { participants, you } = fake.last("presence-state")
+  assert.equal(participants.find((p) => p.id === you).host, false)
+  assert.doesNotMatch(JSON.stringify(fake.log), /guest-browser|the-host-key/)
+
+  host.emit("stop-session", CODE)
+  await until(() => agent.all("force-stop").length === 1, "the host to stop the session")
+})
+
+test("what the host decided survives a guest refreshing", async (t) => {
+  const { url, host, guest, other, act } = await managedSession(t)
+  act(host, "write", { id: guest.id, value: true })
+  await until(() => guest.last("presence-update")?.write, "the guest to be allowed")
+  act(host, "remove", { id: other.id })
+  await until(() => other.all("removed").length, "the other guest to be removed")
+  act(host, "policy", { name: "locked", value: true })
+  await until(() => guest.last("policy")?.locked, "the session to lock")
+  guest.disconnect()
+
+  const back = await connect(t, url)
+  assert.equal((await join(back, CODE, KEY, { id: "guest-browser" })).status, "success")
+  await until(() => back.last("presence-state"), "the people list")
+  assert.equal(back.last("presence-state").participants.find((p) => p.id === back.id).write, true)
+
+  assert.equal((await join(await connect(t, url), CODE, KEY, { id: "other-browser" })).reason, "removed")
+  assert.equal((await join(await connect(t, url), CODE, KEY, { id: "a-stranger" })).reason, "locked")
+  assert.equal((await join(await connect(t, url), CODE, KEY, { hostKey: HOST_KEY })).status, "success")
+})
+
+test("others see who is typing, but not what, and not a terminal's own replies", async (t) => {
+  const { host, guest, type } = await managedSession(t)
+  type(host, "\x1b[?1;2c")
+  type(host, "\x1b[<35;10;5M\x1b[<35;11;5M")
+  await settle(host)
+  assert.deepEqual(guest.all("typing"), [])
+
+  type(host, "secret")
+  await until(() => guest.last("typing"), "the typing notice")
+  assert.deepEqual(guest.last("typing"), { id: host.id })
+})
+
+test("the host can turn off chat and cursors, and a viewer can hide their own", async (t) => {
+  const { host, guest, other, act } = await managedSession(t)
+  guest.emit("cursor", { sessionId: CODE, x: 0.5, y: 0.5 })
+  await until(() => other.last("cursor-move"), "a cursor")
+  guest.emit("cursor", { sessionId: CODE, hidden: true })
+  await until(() => other.last("cursor-hide")?.id === guest.id, "the cursor to hide")
+
+  act(host, "policy", { name: "chat", value: false })
+  act(host, "policy", { name: "cursors", value: false })
+  await until(() => guest.last("policy")?.cursors === false, "both to be off")
+  guest.emit("cursor", { sessionId: CODE, x: 0.1, y: 0.1 })
+  guest.emit("chat-message", { sessionId: CODE, text: "from a guest" })
+  await settle(guest)
+  host.emit("chat-message", { sessionId: CODE, text: "from the host" })
+  await until(() => other.last("chat-message"), "the host's message")
+  assert.deepEqual(other.all("chat-message").map((m) => m.text), ["from the host"])
+  assert.equal(other.all("cursor-move").length, 1)
+})
+
+test("--read-only and --allow-typing set what the session starts with", async (t) => {
+  const locked = await managedSession(t, { readOnly: true })
+  locked.act(locked.host, "write", { id: locked.guest.id, value: true })
+  locked.act(locked.host, "policy", { name: "write", value: true })
+  for (const viewer of [locked.host, locked.guest]) locked.type(viewer, "x")
+  await Promise.all([settle(locked.host), settle(locked.guest)])
+  assert.deepEqual(locked.agent.all("terminal-input"), [])
+
+  const open = await managedSession(t, { allowTyping: true })
+  open.type(open.guest, "y")
+  await settle(open.guest)
+  assert.equal(await open.typed(), "y")
 })

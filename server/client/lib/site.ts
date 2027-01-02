@@ -7,4 +7,4 @@ export const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || "https://terminal-s
 export const SITE_NAME = "Terminal Share"
 export const SITE_TITLE = "Terminal Share: your terminal, live in their browser"
 export const SITE_DESCRIPTION =
-  "Run one command and send a link. Anyone with it can watch your terminal live, type into it, chat, and ask AI for commands."
+  "Run one command and send a link. People watch your terminal live, and you choose who can type. With chat, cursors and AI that writes commands."

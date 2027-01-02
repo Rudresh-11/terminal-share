@@ -76,6 +76,8 @@ module.exports = {
   osName: OS_NAMES[os.platform()] || os.platform(),
   sessionId: nanoid(),
   sessionKey: nanoidKey(),
+  // Added to the host's own link, and never to the invite: it unlocks the host controls.
+  hostKey: nanoidKey(),
   // Proves to the relay that a reconnecting agent is this one. Never printed or shared:
   // the access key cannot do that job, because every viewer has it.
   hostSecret: crypto.randomBytes(32).toString("hex"),

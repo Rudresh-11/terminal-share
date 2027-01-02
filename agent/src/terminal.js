@@ -17,7 +17,7 @@ const c = {
   white: "\x1b[97m",
 };
 
-const HEADER_LINES = 7;
+const HEADER_LINES = 9;
 const MAX_LOG = 200;
 
 const levelColor = {
@@ -92,32 +92,43 @@ function renderHeader(options) {
 
   saveCursor();
 
+  const invite = `${config.frontendUrl}/session/${config.sessionId}#${config.sessionKey}`;
   const headerLines = [
-    `${c.bold}${c.white}termirror${c.reset} ${c.gray}v${version}${c.reset}${(options && options.readOnly) ? `  ${c.yellow}[read-only]${c.reset}` : `  ${c.gray}[interactive]${c.reset}`}${(options && options.debug) ? `  ${c.blue}[debug]${c.reset}` : ""}`,
-    `${c.gray}access key:${c.reset} ${c.yellow}${config.sessionKey}${c.reset}  ${c.gray}share the full link below — the code alone will not get anyone in${c.reset}`,
+    `${c.bold}${c.white}termirror${c.reset} ${c.gray}v${version}${c.reset}${(options && options.readOnly) ? `  ${c.yellow}[read-only]${c.reset}` : `  ${c.gray}${options && options.allowTyping ? "[everyone can type]" : "[you choose who types]"}${c.reset}`}${(options && options.debug) ? `  ${c.blue}[debug]${c.reset}` : ""}`,
     `${status}  ${c.cyan}${config.sessionId}${c.reset}  ${c.gray}${state.viewers} viewer(s)${c.reset}  ${c.gray}${uptime()}${c.reset}`,
     `${c.gray}${config.shell}${c.reset}  ${c.gray}${os.hostname()}${c.reset}`,
     hr(),
-    `${c.dim}Live at: ${config.frontendUrl}/session/${config.sessionId}#${config.sessionKey}${c.reset}`,
+    `${c.yellow}Your host link${c.reset}  ${c.gray}open it yourself and don't share it${c.reset}`,
+    `${invite}.${config.hostKey}`,
+    `${c.green}Invite link${c.reset}  ${c.gray}send this one to other people${c.reset}`,
+    invite,
     hr(),
   ];
 
-  for (let i = 0; i < headerLines.length; i++) {
-    moveTo(i + 1, 0);
-    clearLine();
-    write(headerLines[i]);
+  // A link wider than the window wraps, and must not have the next line drawn over it.
+  const { cols } = termSize();
+  let row = 1;
+  for (const line of headerLines) {
+    const width = line.replace(/\x1b\[\d+m/g, "").length;
+    for (let extra = Math.ceil(width / cols) || 1; extra > 0; extra--) {
+      moveTo(row + extra - 1, 0);
+      clearLine();
+    }
+    write(line);
+    row += Math.ceil(width / cols) || 1;
   }
 
   restoreCursor();
+  return row;
 }
 
 function initialRender(options) {
   write(ansiEscapes.clearScreen);
   // Options are passed through so the very first frame does not label a read-only
   // session "[interactive]" for the second before the next render corrects it.
-  renderHeader(options || {});
+  const nextRow = renderHeader(options || {});
 
-  moveTo(HEADER_LINES + 1, 0);
+  moveTo(nextRow, 0);
 }
 
 module.exports = {

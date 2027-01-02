@@ -37,7 +37,7 @@ export default function RootLayout({
       <body>
         <ThemeProvider>
           {children}
-          <Toaster position="top-center" />
+          <Toaster position="top-center" offset={{ top: 64 }} mobileOffset={{ top: 64 }} />
         </ThemeProvider>
       </body>
     </html>

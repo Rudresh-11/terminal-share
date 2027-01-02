@@ -1,40 +1,49 @@
 # termirror
 
-Share your terminal in the browser. Run one command, send someone the link, and they watch your shell live — and can type into it if you let them.
+Share your terminal in the browser. Run one command, send someone the link, and they watch your shell live, and type into it if you let them.
 
 ```bash
 npm i -g @rudresh-11/termirror
 termirror
 ```
 
-The agent prints a session code, an access key, and the viewer URL:
+It prints two links:
 
 ```
-termirror v1.1.2  [interactive]
-access key: kcbguaatytwj  share the full link below — the code alone will not get anyone in
+termirror v1.2.0  [you choose who types]
 ● LIVE  901162  0 viewer(s)  00:00
 powershell.exe  my-machine
 ────────────────────────────────────────────────────────────
-Live at: https://terminal-share-2.onrender.com/session/901162#kcbguaatytwj
+Your host link  open it yourself and don't share it
+https://terminal-share-2.onrender.com/session/901162#kcbguaatytwj.w7m2xkq9hd4p
+Invite link  send this one to other people
+https://terminal-share-2.onrender.com/session/901162#kcbguaatytwj
 ────────────────────────────────────────────────────────────
 ```
 
-Share that whole link. Press `Ctrl+C` to end the session.
+Open the host link in your own browser, and send the invite link to everyone else. Press `Ctrl+C` to end the session.
 
-## Watch-only sharing
+## Who can type
+
+People who join with the invite link can watch, chat and ask to type. With your host link open, you can:
+
+- let someone type, or take it back, from the **People** tab
+- remove someone from the session
+- let everyone type, turn off chat or cursors, or lock the session, from the **Settings** tab
+
+The relay enforces all of this, so it holds even if someone tampers with the page. Anyone you let type is running commands as you.
 
 ```bash
-termirror --read-only
+termirror --allow-typing   # everyone you invite can type straight away
+termirror --read-only      # nobody can type, for demos and interviews
 ```
-
-Viewers can watch and chat, but the relay rejects any attempt to type, resize, or stop the session — enforced on the server, not just hidden in the UI.
 
 ## Options
 
 | Flag | What it does |
 | --- | --- |
-| `-r, --read-only` | Viewers may watch but not write |
-| `-t, --tail` | Also mirror the terminal output locally |
+| `-r, --read-only` | Nobody can type |
+| `--allow-typing` | Everyone with the invite link can type without asking |
 | `--relay <url>` | Point at a different relay server |
 | `--frontend <url>` | Override the viewer URL that gets printed |
 | `--debug` | Verbose socket logging |
@@ -44,11 +53,11 @@ Environment variables: `SITE_URL` (same as `--relay`), `FRONTEND_URL` (same as `
 
 ## How access works
 
-The 6-digit code is only a room name — small enough to guess — so each session also gets a 12-character access key, and a viewer needs both. The key travels in the URL fragment (`#…`), which browsers never send to the server. Anyone who opens the link with only the code is asked for the key.
+The 6-digit code is only a room name — small enough to guess — so each session also gets a 12-character access key, and a viewer needs both. The key travels in the URL fragment (`#…`), which browsers never send to the server. Anyone who opens the link with only the code is asked for the key. Your host link carries a second key, which is what gives you the controls. The page takes it out of the address bar, so copying the address gives you the invite link.
 
-If your shell exits, viewers can press Enter to start a new one. If your connection drops, the session waits 30 seconds for you to come back.
+If your shell exits, anyone who can type can press Enter to start a new one. If your connection drops, the session waits 30 seconds for you to come back.
 
-A session lives entirely in memory. It ends when you press `Ctrl+C`, when the controlling viewer stops it, or on its own once everyone has left and nobody comes back.
+A session lives entirely in memory. It ends when you press `Ctrl+C`, when you press Stop Session in the browser, or on its own once everyone has left and nobody comes back.
 
 ## Self-hosting
 
@@ -60,7 +69,7 @@ termirror --relay https://your-relay.example.com
 
 The printed viewer URL follows the relay automatically (a relay on `localhost` resolves to `http://localhost:3000`); use `--frontend` when your frontend lives on a different domain than the relay.
 
-Your relay must be running a matching server build — versions from 1.1.0 onward send the access key and read-only flag at registration, which older relays ignore.
+Your relay must be running a matching server build — older relays ignore the host link and let everyone type.
 
 Source: https://github.com/Rudresh-11/terminal-share
 

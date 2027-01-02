@@ -13,7 +13,7 @@ import { useSessionPresence } from "@/hooks/use-session-presence"
  * someone whose window is a different size. terminal-view.tsx sets the --grid-* values.
  */
 export default function CursorLayer() {
-  const { cursors, participants, sendCursor } = useSessionPresence()
+  const { cursors, participants, sendCursor, hideCursor } = useSessionPresence()
   const layerRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -31,8 +31,12 @@ export default function CursorLayer() {
     }
 
     host.addEventListener("mousemove", handleMove)
-    return () => host.removeEventListener("mousemove", handleMove)
-  }, [sendCursor])
+    host.addEventListener("mouseleave", hideCursor)
+    return () => {
+      host.removeEventListener("mousemove", handleMove)
+      host.removeEventListener("mouseleave", hideCursor)
+    }
+  }, [sendCursor, hideCursor])
 
   return (
     <div

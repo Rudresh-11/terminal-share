@@ -60,11 +60,11 @@ export async function startAgent(t, relayUrl, args = []) {
     cwd: path.join(ROOT, "agent"),
     env: { ...process.env, FRONTEND_URL: "" },
   })
-  const [, link, code, key] = await until(
-    () => child.output.includes("LIVE") && child.output.match(/Live at: (\S+\/session\/(\d{6})#(\w+))/),
+  const [, link, invite, code, key, hostKey] = await until(
+    () => child.output.includes("LIVE") && child.output.match(/((https?:\S+\/session\/(\d{6})#(\w+))\.(\w+))/),
     "the agent to connect"
   )
-  return { child, link, code, key }
+  return { child, link, invite, code, key, hostKey }
 }
 
 /** A raw socket that records everything it is sent. */
@@ -80,9 +80,9 @@ export async function connect(t, url, options = {}) {
   return socket
 }
 
-export async function join(socket, sessionId, token, nickname = "tester") {
+export async function join(socket, sessionId, token, { nickname = "tester", id, hostKey } = {}) {
   const before = socket.all("session-joined").length
-  socket.emit("join-session", { sessionId, token, identity: { nickname, color: "#22c55e" } })
+  socket.emit("join-session", { sessionId, token, hostKey, identity: { id, nickname, color: "#22c55e" } })
   return until(() => socket.all("session-joined")[before], "a reply to join-session")
 }
 

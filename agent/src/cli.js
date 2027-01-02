@@ -7,8 +7,8 @@ function setupCLI() {
     .description("Minimal collaborative terminal sharing — share your terminal session with a URL")
     // Read from package.json so `termirror --version` cannot drift from what was published.
     .version(version)
-    .option("-t, --tail", "mirror terminal output locally in addition to broadcasting")
-    .option("-r, --read-only", "viewers can watch but not type, resize, or stop the session")
+    .option("-r, --read-only", "nobody can type, not even people the host would allow")
+    .option("--allow-typing", "let everyone with the invite link type, without asking the host")
     .option("--debug", "enable verbose debug logs (socket events, resize, raw data info)")
     .option("--relay <url>", "override the default relay server URL (e.g. http://localhost:3001)")
     .option("--frontend <url>", "override the viewer URL shown on screen (defaults to following --relay)")
@@ -16,10 +16,9 @@ function setupCLI() {
 Examples:
   $ termirror                          start a session with default relay
   $ termirror --read-only              share a watch-only session
-  $ termirror --tail                   start and mirror output locally
+  $ termirror --allow-typing           let everyone you invite type straight away
   $ termirror --relay http://localhost:3001   use a custom relay server
   $ termirror --debug                  start with verbose debug logging
-  $ termirror --debug --tail           full debug + local mirror
 
 Environment variables:
   SITE_URL      relay server URL (overridden by --relay)
@@ -27,10 +26,10 @@ Environment variables:
   SHELL         shell to spawn (default: bash)
 
 How it works:
-  1. Run termirror — a 6-digit session ID is generated
-  2. Share the viewer URL shown on screen
-  3. Viewers open the URL in their browser to watch live
-  4. Viewers can optionally send input if the server allows it
+  1. Run termirror and open your host link in a browser. Keep that link to yourself
+  2. Send the invite link to the people you want to join
+  3. They watch live, and can ask you to let them type
+  4. Allow typing, remove people or lock the session from the People and Settings tabs
   5. Press Ctrl+C to end the session
 `);
 
