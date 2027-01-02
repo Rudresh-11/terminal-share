@@ -25,8 +25,9 @@ Open the host link in your own browser, and send the invite link to everyone els
 
 ## Who can type
 
-People who join with the invite link can watch, chat and ask to type. With your host link open, you can:
+People who open the invite link enter a name and wait until you let them in. Then they can watch, chat and ask to type. With your host link open, you can:
 
+- let people in, or turn on **Anyone with the link can enter** in the **People** tab
 - let someone type, or take it back, from the **People** tab
 - remove someone from the session
 - let everyone type, turn off chat or cursors, or lock the session, from the **Settings** tab
@@ -34,7 +35,7 @@ People who join with the invite link can watch, chat and ask to type. With your 
 The relay enforces all of this, so it holds even if someone tampers with the page. Anyone you let type is running commands as you.
 
 ```bash
-termirror --allow-typing   # everyone you invite can type straight away
+termirror --allow-typing   # everyone you invite can come in and type straight away
 termirror --read-only      # nobody can type, for demos and interviews
 ```
 

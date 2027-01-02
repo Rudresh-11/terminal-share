@@ -57,6 +57,13 @@ async function command(page, text) {
   await page.keyboard.press("Enter")
 }
 
+/** Goes through the waiting room as a guest would. */
+async function askIn(page, name) {
+  await page.getByLabel("Your name").fill(name)
+  await page.getByRole("button", { name: "Ask to join" }).click()
+  await page.getByText("Waiting for the host").waitFor()
+}
+
 const shows = (page, pattern) =>
   until(async () => (await screen(page)).match(pattern), `${pattern} on screen`, 20000)
 
@@ -100,6 +107,8 @@ test("the terminal follows its window, and a phone sees the same grid", async (t
   assert.ok(wide > narrow + 20, `${narrow} then ${wide} columns`)
 
   const phone = await openPage(t, invite, { width: 375, height: 700 })
+  await askIn(phone, "phone")
+  await desktop.getByRole("button", { name: "Let in" }).click()
   await shows(phone, /B\d+/)
   await command(desktop, printWidth("C"))
   assert.equal(Number((await shows(phone, /C(\d+)/))[1]), wide)
@@ -140,13 +149,17 @@ test("a guest asks to type, and the host sees them, allows them and removes them
   assert.equal(host.url(), invite)
 
   const guest = await openPage(t, invite)
+  await askIn(guest, "Priya")
+  await host.getByRole("button", { name: /^People 1$/ }).click()
+  const lobby = host.getByRole("list", { name: "Waiting to join" })
+  await lobby.getByText("Priya").waitFor()
+  await lobby.getByRole("button", { name: "Let in" }).click()
   await typed(guest)
   assert.equal(await guest.getByRole("button", { name: /^Stop/ }).count(), 0)
   await command(guest, printTwo("sneaky"))
   await guest.getByText("You're watching only").waitFor()
 
   await guest.getByRole("button", { name: "Ask to type" }).click()
-  await host.getByRole("button", { name: /^People 1$/ }).click()
   const people = host.getByRole("list", { name: "People in this session" })
   await people.getByText("Wants to type").waitFor()
   await people.getByRole("button", { name: "Let them type" }).click()
@@ -175,6 +188,10 @@ test("a guest asks to type, and the host sees them, allows them and removes them
   await guest.getByText("You were removed").waitFor()
   await guest.reload()
   await guest.getByText("You were removed").waitFor()
+
+  await host.getByRole("switch", { name: "Anyone with the link can enter" }).click()
+  const walkIn = await openPage(t, invite)
+  await typed(walkIn)
   assert.deepEqual([...host.errors, ...guest.errors], [])
 })
 

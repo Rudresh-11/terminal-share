@@ -47,7 +47,7 @@ function CopyCommand({ command }: { command: string }) {
 
 const FLAGS = [
   { flag: "--read-only", body: "People can watch and chat, but nobody can type." },
-  { flag: "--allow-typing", body: "Let everyone you invite type straight away, without asking." },
+  { flag: "--allow-typing", body: "Let everyone you invite come in and type straight away, without asking." },
   { flag: "--relay <url>", body: "Use a relay you host yourself instead of the public one." },
   { flag: "--frontend <url>", body: "Change the viewer address printed in the link." },
   { flag: "--debug", body: "Log every socket event, for when something isn't connecting." },
@@ -56,7 +56,7 @@ const FLAGS = [
 const QUESTIONS = [
   {
     q: "Can anyone with the link run commands on my machine?",
-    a: "Only if you let them. People who join with the invite link can watch and ask to type, and you decide. Anyone you allow is running commands with your permissions, so pick people you trust, and keep your own host link to yourself.",
+    a: "Only if you let them. People with the invite link wait until you let them in. Then they can watch and ask to type, and you decide. Anyone you allow is running commands with your permissions, so pick people you trust, and keep your own host link to yourself.",
   },
   {
     q: "What does the relay keep?",

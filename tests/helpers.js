@@ -80,9 +80,9 @@ export async function connect(t, url, options = {}) {
   return socket
 }
 
-export async function join(socket, sessionId, token, { nickname = "tester", id, hostKey } = {}) {
+export async function join(socket, sessionId, token, { nickname = "tester", id, hostKey, knock } = {}) {
   const before = socket.all("session-joined").length
-  socket.emit("join-session", { sessionId, token, hostKey, identity: { id, nickname, color: "#22c55e" } })
+  socket.emit("join-session", { sessionId, token, hostKey, knock, identity: { id, nickname, color: "#22c55e" } })
   return until(() => socket.all("session-joined")[before], "a reply to join-session")
 }
 

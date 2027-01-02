@@ -84,7 +84,7 @@ export default function SessionSettings() {
             />
             <Setting
               label="Lock session"
-              hint="Nobody new can join. People who were already here can still come back."
+              hint="Nobody new can join or ask to. People who were already here can still come back."
               checked={policy.locked}
               onChange={setPolicy("locked")}
             />

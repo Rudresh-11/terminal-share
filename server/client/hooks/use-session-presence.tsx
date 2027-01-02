@@ -19,8 +19,11 @@ export type Participant = {
   asking?: boolean
 }
 
+/** Somebody in the waiting room. Only the host is told about them. */
+export type Visitor = { id: string; nickname: string; color: string }
+
 /** What the host allows everybody. */
-export type Policy = { write: boolean; chat: boolean; cursors: boolean; locked: boolean }
+export type Policy = { open: boolean; write: boolean; chat: boolean; cursors: boolean; locked: boolean }
 
 export type ChatMessage = {
   id: string
@@ -58,6 +61,7 @@ type PresenceValue = {
   policy: Policy
   self: Participant | null
   typingIds: string[]
+  waiting: Visitor[]
   hostAction: (action: string, details?: { id?: string; name?: string; value?: boolean }) => void
   askToType: (asking: boolean) => void
   preferences: Preferences
@@ -81,9 +85,10 @@ const CURSOR_INTERVAL_MS = 40
 const TYPING_LINGER_MS = 1800
 
 // Before the relay has said otherwise, and for relays that never do.
-const OPEN_POLICY: Policy = { write: true, chat: true, cursors: true, locked: false }
+const OPEN_POLICY: Policy = { open: true, write: true, chat: true, cursors: true, locked: false }
 
 const EMPTY_TYPING: string[] = []
+const NOBODY: Visitor[] = []
 
 export function SessionPresenceProvider({ sessionCode, children }: { sessionCode: string; children: React.ReactNode }) {
   const [identity, setIdentity] = useState<Identity>(loadIdentity)
@@ -97,6 +102,7 @@ export function SessionPresenceProvider({ sessionCode, children }: { sessionCode
   const [managed, setManaged] = useState(false)
   const [policy, setPolicy] = useState<Policy>(OPEN_POLICY)
   const [typingIds, setTypingIds] = useState<string[]>(EMPTY_TYPING)
+  const [waiting, setWaiting] = useState<Visitor[]>(NOBODY)
   const [preferences, setPreferences] = useState<Preferences>(loadPreferences)
   const lastCursorSent = useRef(0)
   const preferencesRef = useRef(preferences)
@@ -150,6 +156,24 @@ export function SessionPresenceProvider({ sessionCode, children }: { sessionCode
       })
     }
 
+    let waitingIds: string[] = []
+    const onWaitingList = ({ waiting: list }: { waiting: Visitor[] }) => {
+      const ids = list.map((visitor) => visitor.id)
+      waitingIds.filter((id) => !ids.includes(id)).forEach((id) => toast.dismiss(`waiting-${id}`))
+      list
+        .filter((visitor) => !waitingIds.includes(visitor.id))
+        .forEach((visitor) =>
+          toast(`${visitor.nickname} wants to join`, {
+            id: `waiting-${visitor.id}`,
+            duration: Infinity,
+            action: { label: "Let in", onClick: () => hostAction("admit", { id: visitor.id, value: true }) },
+            cancel: { label: "Decline", onClick: () => hostAction("admit", { id: visitor.id, value: false }) },
+          })
+        )
+      waitingIds = ids
+      setWaiting(list)
+    }
+
     const onSessionJoined = ({
       status,
       readOnly: locked,
@@ -183,6 +207,8 @@ export function SessionPresenceProvider({ sessionCode, children }: { sessionCode
       setManaged(Boolean(hasHost))
       setPolicy(rules ?? OPEN_POLICY)
       setTypingIds(EMPTY_TYPING)
+      // The relay sends the host a fresh list straight after this.
+      onWaitingList({ waiting: NOBODY })
       setParticipants(list)
       // After a reconnect this is a fresh list, and ids in the old cursors are stale.
       setCursors({})
@@ -240,6 +266,7 @@ export function SessionPresenceProvider({ sessionCode, children }: { sessionCode
       known.forEach((_, id) => toast.dismiss(`asking-${id}`))
       known.clear()
       setTypingIds(EMPTY_TYPING)
+      onWaitingList({ waiting: NOBODY })
       setParticipants([])
       setCursors({})
       setControllerId(null)
@@ -257,6 +284,7 @@ export function SessionPresenceProvider({ sessionCode, children }: { sessionCode
     socket.on("cursor-hide", onCursorHide)
     socket.on("typing", onTyping)
     socket.on("policy", onPolicy)
+    socket.on("waiting-list", onWaitingList)
     socket.on("removed", onSessionEnded)
     socket.on("session-ended", onSessionEnded)
 
@@ -273,10 +301,12 @@ export function SessionPresenceProvider({ sessionCode, children }: { sessionCode
       socket.off("cursor-hide", onCursorHide)
       socket.off("typing", onTyping)
       socket.off("policy", onPolicy)
+      socket.off("waiting-list", onWaitingList)
       socket.off("removed", onSessionEnded)
       socket.off("session-ended", onSessionEnded)
       typingTimers.forEach((timer) => clearTimeout(timer))
       known.forEach((_, id) => toast.dismiss(`asking-${id}`))
+      waitingIds.forEach((id) => toast.dismiss(`waiting-${id}`))
     }
   }, [hostAction])
 
@@ -364,6 +394,7 @@ export function SessionPresenceProvider({ sessionCode, children }: { sessionCode
       policy,
       self,
       typingIds,
+      waiting,
       hostAction,
       askToType,
       preferences,
@@ -389,6 +420,7 @@ export function SessionPresenceProvider({ sessionCode, children }: { sessionCode
       policy,
       self,
       typingIds,
+      waiting,
       hostAction,
       askToType,
       preferences,

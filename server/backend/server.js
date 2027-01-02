@@ -53,6 +53,8 @@ const MAX_INPUT_LENGTH = 64 * 1024;
 const MAX_TOKEN_LENGTH = 128;
 // People remembered per session, so a refresh keeps what the host allowed them.
 const MAX_MEMBERS = 500;
+// People who can be in one session's waiting room at once.
+const MAX_WAITING = 50;
 // How often others are told that somebody is still typing.
 const TYPING_INTERVAL_MS = 700;
 const MAX_COLS = 1000;
@@ -195,6 +197,8 @@ function endSession(sessionId, session) {
   clearTimeout(session.hostTimer);
   activeSessions.delete(sessionId);
   io.to(sessionId).emit("session-ended");
+  // They are not in the room, so they have to be told one by one.
+  for (const id of session.waiting.keys()) io.to(id).emit("session-ended");
 }
 
 // The agent's connection dropped without it saying goodbye. It may be back in a moment.
@@ -286,6 +290,8 @@ app.get("/health", (req, res) => {
 
 // Takes a viewer out of whatever session it is in: on disconnect, or when it joins again.
 function leaveSession(socket) {
+  if (socket.waitingFor) stopWaiting(socket);
+
   const sessionId = socket.sessionId;
   if (socket.role !== "viewer" || !sessionId) return;
 
@@ -308,6 +314,115 @@ function leaveSession(socket) {
   }
 
   io.to(sessionId).emit("viewer-disconnected", { viewers: session.viewers });
+}
+
+// Puts a viewer into a session they have been cleared to join.
+function enterSession(socket, sessionId, session, visitor) {
+  // Joining again, or moving to another session, first leaves the old one. Otherwise the
+  // viewer is counted twice, or stays behind holding control of a session it left.
+  leaveSession(socket);
+
+  if (session.participants.size >= MAX_VIEWERS_PER_SESSION) {
+    socket.emit("session-joined", {
+      status: "error",
+      reason: "session_full",
+      message: "This session has reached its viewer limit",
+    });
+    return;
+  }
+
+  socket.join(sessionId);
+
+  socket.sessionId = sessionId;
+  socket.role = "viewer";
+  socket.clientId = visitor.clientId;
+
+  socket.emit("session-joined", {
+    status: "success",
+    readOnly: Boolean(session.readOnly),
+    size: session.size,
+    hostOnline: Boolean(session.agentSocketId),
+    system: session.system,
+  });
+
+  // Replay the buffered scrollback before any live output arrives.
+  if (session.history.length > 0) {
+    socket.emit("terminal-history", session.history.join(""));
+  }
+
+  // The participant id is the socket id, never a client-supplied one, so nobody
+  // can claim another viewer's identity by sending their id.
+  const participant = {
+    id: socket.id,
+    nickname: cleanText(visitor.nickname, MAX_NICKNAME_LENGTH) || "guest",
+    color: cleanColor(visitor.color),
+    host: visitor.host,
+    write: !visitor.host && Boolean(session.members.get(visitor.clientId)?.write),
+    asking: false,
+  };
+  // Not for the host: a guest tab in the same browser would then skip the waiting room.
+  if (!visitor.host) remember(session, visitor.clientId, {});
+
+  session.participants.set(socket.id, participant);
+
+  // Someone is watching again, so the idle teardown no longer applies.
+  cancelEmptyTimer(session);
+
+  socket.emit("presence-state", {
+    participants: participantList(session),
+    you: participant.id,
+    controller: controllerId(session),
+    managed: Boolean(session.hostKey),
+    policy: session.policy,
+  });
+  socket.emit("chat-history", { messages: session.chat });
+  socket.to(sessionId).emit("presence-join", { participant });
+  announceController(sessionId, session);
+
+  session.viewers = session.participants.size;
+
+  socket.to(sessionId).emit("user-connected", {
+    viewers: session.viewers,
+  });
+
+  console.log(`Viewer joined session: ${sessionId} as ${participant.nickname}`);
+  io.to(sessionId).emit("viewer-count", session.viewers);
+  if (visitor.host) announceWaiting(session);
+}
+
+// Only hosts are told who is waiting.
+function announceWaiting(session) {
+  const waiting = Array.from(session.waiting.values(), ({ id, nickname, color }) => ({ id, nickname, color }));
+  for (const participant of participantList(session)) {
+    if (participant.host) io.to(participant.id).emit("waiting-list", { waiting });
+  }
+}
+
+function stopWaiting(socket) {
+  const session = activeSessions.get(socket.waitingFor);
+  socket.waitingFor = null;
+  if (session?.waiting.delete(socket.id)) announceWaiting(session);
+}
+
+// The host's answer to people in the waiting room.
+function answerWaiting(sessionId, session, people, admitted) {
+  for (const { id, visitor } of people) {
+    session.waiting.delete(id);
+    const viewer = io.sockets.sockets.get(id);
+    if (!viewer) continue;
+
+    viewer.waitingFor = null;
+    if (admitted) {
+      enterSession(viewer, sessionId, session, visitor);
+    } else {
+      viewer.emit("session-joined", {
+        status: "error",
+        reason: "declined",
+        message: "The host didn't let you in to this session",
+      });
+    }
+  }
+  announceWaiting(session);
 }
 
 io.on("connection", (socket) => {
@@ -343,6 +458,7 @@ io.on("connection", (socket) => {
 
     // One socket is one thing: a viewer cannot turn into an agent, nor an agent move codes.
     if (socket.role && !(socket.role === "agent" && socket.sessionId === sessionId)) return;
+    if (socket.waitingFor) return;
 
     const existing = activeSessions.get(sessionId);
 
@@ -374,7 +490,16 @@ io.on("connection", (socket) => {
         token,
         hostSecret,
         hostKey,
-        policy: { write: !hostKey || payload?.allowTyping === true, chat: true, cursors: true, locked: false },
+        policy: {
+          // --allow-typing is for sharing without anybody at the host's controls, so there
+          // would be nobody to open the door either.
+          open: !hostKey || payload?.allowTyping === true,
+          write: !hostKey || payload?.allowTyping === true,
+          chat: true,
+          cursors: true,
+          locked: false,
+        },
+        waiting: new Map(), // socket.id -> { id, nickname, color, visitor }
         members: new Map(), // browser id -> { write, removed }
         readOnly,
         system: cleanSystem(payload?.system),
@@ -450,74 +575,42 @@ io.on("connection", (socket) => {
       return;
     }
 
-    // Joining again, or moving to another session, first leaves the old one. Otherwise the
-    // viewer is counted twice, or stays behind holding control of a session it left.
-    leaveSession(socket);
+    const visitor = { clientId, host, nickname: identity?.nickname, color: identity?.color };
 
-    if (session.participants.size >= MAX_VIEWERS_PER_SESSION) {
-      socket.emit("session-joined", {
-        status: "error",
-        reason: "session_full",
-        message: "This session has reached its viewer limit",
+    // The waiting room. Somebody let in before, or already here, does not wait again.
+    if (!host && !member && !session.policy.open) {
+      if (payload.knock !== true) {
+        socket.emit("session-joined", {
+          status: "error",
+          reason: "approval_required",
+          message: "The host lets people in to this session",
+        });
+        return;
+      }
+
+      leaveSession(socket);
+      if (session.waiting.size >= MAX_WAITING) {
+        socket.emit("session-joined", {
+          status: "error",
+          reason: "session_full",
+          message: "Too many people are waiting to join. Try again in a few minutes",
+        });
+        return;
+      }
+
+      socket.waitingFor = sessionId;
+      session.waiting.set(socket.id, {
+        id: socket.id,
+        nickname: cleanText(visitor.nickname, MAX_NICKNAME_LENGTH) || "guest",
+        color: cleanColor(visitor.color),
+        visitor,
       });
+      socket.emit("session-joined", { status: "waiting" });
+      announceWaiting(session);
       return;
     }
 
-    socket.join(sessionId);
-
-    socket.sessionId = sessionId;
-    socket.role = "viewer";
-    socket.clientId = clientId;
-
-    socket.emit("session-joined", {
-      status: "success",
-      readOnly: Boolean(session.readOnly),
-      size: session.size,
-      hostOnline: Boolean(session.agentSocketId),
-      system: session.system,
-    });
-
-    // Replay the buffered scrollback before any live output arrives.
-    if (session.history.length > 0) {
-      socket.emit("terminal-history", session.history.join(""));
-    }
-
-    // The participant id is the socket id, never a client-supplied one, so nobody
-    // can claim another viewer's identity by sending their id.
-    const participant = {
-      id: socket.id,
-      nickname: cleanText(identity?.nickname, MAX_NICKNAME_LENGTH) || "guest",
-      color: cleanColor(identity?.color),
-      host,
-      write: !host && Boolean(member?.write),
-      asking: false,
-    };
-    remember(session, clientId, {});
-
-    session.participants.set(socket.id, participant);
-
-    // Someone is watching again, so the idle teardown no longer applies.
-    cancelEmptyTimer(session);
-
-    socket.emit("presence-state", {
-      participants: participantList(session),
-      you: participant.id,
-      controller: controllerId(session),
-      managed: Boolean(session.hostKey),
-      policy: session.policy,
-    });
-    socket.emit("chat-history", { messages: session.chat });
-    socket.to(sessionId).emit("presence-join", { participant });
-    announceController(sessionId, session);
-
-    session.viewers = session.participants.size;
-
-    socket.to(sessionId).emit("user-connected", {
-      viewers: session.viewers,
-    });
-
-    console.log(`Viewer joined session: ${sessionId} as ${participant.nickname}`);
-    io.to(sessionId).emit("viewer-count", session.viewers);
+    enterSession(socket, sessionId, session, visitor);
   });
 
   // Live cursor positions, sent as fractions of the terminal box so they land in
@@ -635,6 +728,11 @@ io.on("connection", (socket) => {
     } else if (action === "policy" && Object.hasOwn(session.policy, name) && typeof value === "boolean") {
       session.policy[name] = value;
       io.to(sessionId).emit("policy", session.policy);
+      if (name === "open" && value) answerWaiting(sessionId, session, [...session.waiting.values()], true);
+    } else if (action === "admit" && session.waiting.has(id)) {
+      answerWaiting(sessionId, session, [session.waiting.get(id)], value === true);
+    } else if (action === "admit-all") {
+      answerWaiting(sessionId, session, [...session.waiting.values()], true);
     } else if (action === "stop-typing") {
       session.policy.write = false;
       for (const [clientId, member] of session.members) if (member.write) remember(session, clientId, { write: false });

@@ -59,7 +59,7 @@ const TABS = {
 
 export default function AISidebar({ sessionCode }: Props) {
   const { config, setProvider, setModel } = useAIConfig()
-  const { messages: chatMessages, participants, isHost, canType, readOnly, system } = useSessionPresence()
+  const { messages: chatMessages, participants, waiting, isHost, canType, readOnly, system } = useSessionPresence()
   const [tab, setTab] = useState<SidebarTab>("ai")
   const [seenMessages, setSeenMessages] = useState(0)
   const [prompt, setPrompt] = useState("")
@@ -130,7 +130,7 @@ export default function AISidebar({ sessionCode }: Props) {
   // screen counts as read, so the badge only ever reflects the AI tab.
   const unreadCount = tab === "chat" ? 0 : Math.max(0, chatMessages.length - seenMessages)
 
-  const requests = isHost ? participants.filter((person) => person.asking).length : 0
+  const requests = isHost ? waiting.length + participants.filter((person) => person.asking).length : 0
   const badges: Record<SidebarTab, number> = {
     ai: 0,
     chat: unreadCount,

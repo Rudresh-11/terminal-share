@@ -239,9 +239,11 @@ async function managedSession(t, options = {}) {
   const agent = await startHost(t, url, { hostKey: HOST_KEY, ...options })
   const host = await connect(t, url)
   const [guest, other] = [await connect(t, url), await connect(t, url)]
+  await join(host, CODE, KEY, { nickname: "host", hostKey: HOST_KEY })
+  host.emit("host-action", { sessionId: CODE, action: "policy", name: "open", value: true })
+  await until(() => host.last("policy")?.open, "the door to open")
   await join(guest, CODE, KEY, { nickname: "guest", id: "guest-browser" })
   await join(other, CODE, KEY, { nickname: "other", id: "other-browser" })
-  await join(host, CODE, KEY, { nickname: "host", hostKey: HOST_KEY })
   const act = (from, action, details) => from.emit("host-action", { sessionId: CODE, action, ...details })
   const type = (from, data) => from.emit("terminal-input", { sessionId: CODE, data })
   const typed = async () => {
@@ -380,4 +382,64 @@ test("--read-only and --allow-typing set what the session starts with", async (t
   open.type(open.guest, "y")
   await settle(open.guest)
   assert.equal(await open.typed(), "y")
+})
+
+test("guests wait until the host lets them in, and see nothing before that", async (t) => {
+  const { url } = await startRelay(t)
+  const agent = await startHost(t, url, { hostKey: HOST_KEY })
+  const host = await connect(t, url)
+  await join(host, CODE, KEY, { id: "shared-browser", hostKey: HOST_KEY })
+  agent.emit("terminal-data", { sessionId: CODE, data: "before" })
+  const act = (from, action, details) => from.emit("host-action", { sessionId: CODE, action, ...details })
+  const names = () => host.last("waiting-list")?.waiting.map((visitor) => visitor.nickname)
+
+  const [ann, bob, cat] = [await connect(t, url), await connect(t, url), await connect(t, url)]
+  // The host's own browser gets no free pass for a second, ordinary tab.
+  assert.equal((await join(ann, CODE, KEY, { id: "shared-browser" })).reason, "approval_required")
+  assert.deepEqual(names(), [])
+  assert.equal((await join(ann, CODE, "wrong", { knock: true })).reason, "key_required")
+  assert.equal((await join(ann, CODE, KEY, { nickname: "ann", id: "ann", knock: true })).status, "waiting")
+  assert.equal((await join(bob, CODE, KEY, { nickname: "bob", id: "bob", knock: true })).status, "waiting")
+  await until(() => names()?.length === 2, "the host to hear about both")
+  assert.deepEqual(names(), ["ann", "bob"])
+  assert.doesNotMatch(JSON.stringify(host.log), /"visitor"/)
+
+  act(ann, "admit", { id: ann.id, value: true })
+  ann.emit("terminal-input", { sessionId: CODE, data: "x" })
+  ann.emit("chat-message", { sessionId: CODE, text: "x" })
+  agent.emit("terminal-data", { sessionId: CODE, data: "secret" })
+  await until(() => host.last("terminal-output") === "secret", "output to reach the host")
+  await pause(200)
+  assert.equal(ann.output(), "")
+  assert.deepEqual(ann.log.map((entry) => entry.event), ["session-joined", "session-joined", "session-joined"])
+  assert.deepEqual(agent.all("terminal-input"), [])
+
+  act(host, "admit", { id: bob.id, value: false })
+  await until(() => bob.last("session-joined").reason === "declined", "the refusal")
+  act(host, "admit", { id: ann.id, value: true })
+  await until(() => ann.last("session-joined").status === "success" && ann.output(), "ann to be let in")
+  assert.match(ann.output(), /beforesecret/)
+  await until(() => names().length === 0, "the waiting list to empty")
+
+  ann.disconnect()
+  const back = await connect(t, url)
+  assert.equal((await join(back, CODE, KEY, { id: "ann" })).status, "success")
+
+  await join(bob, CODE, KEY, { nickname: "bob", id: "bob", knock: true })
+  await join(cat, CODE, KEY, { nickname: "cat", id: "cat", knock: true })
+  await until(() => names().length === 2, "two more to wait")
+  cat.disconnect()
+  await until(() => names().length === 1, "one to give up")
+  act(host, "policy", { name: "open", value: true })
+  await until(() => bob.last("session-joined").status === "success", "the open door to let bob in")
+  assert.equal((await join(await connect(t, url), CODE, KEY, { id: "dan" })).status, "success")
+})
+
+test("people still waiting are told when the session ends", async (t) => {
+  const { url } = await startRelay(t)
+  const agent = await startHost(t, url, { hostKey: HOST_KEY })
+  const guest = await connect(t, url)
+  assert.equal((await join(guest, CODE, KEY, { id: "guest", knock: true })).status, "waiting")
+  agent.emit("agent-disconnected", CODE)
+  await until(() => guest.all("session-ended").length === 1, "the guest to be told")
 })

@@ -240,7 +240,7 @@ const SCENES = [
   },
   {
     title: "You decide who types",
-    body: "People join to watch, and ask when they want to type. Allow them one by one, take it back at any time, remove someone or lock the session.",
+    body: "You let people in to watch, and they ask when they want to type. Allow them one by one, take it back at any time, remove someone or lock the session.",
     Panel: ControlScene,
   },
 ]

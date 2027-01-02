@@ -8,11 +8,12 @@ npx @rudresh-11/termirror
 
 It prints two links. Open the **host link** yourself and keep it private. Send the **invite link** to everyone else. Try the hosted site at [terminal-share-2.onrender.com](https://terminal-share-2.onrender.com). It sleeps when nobody is using it, so the first connection can take a few seconds.
 
-**Anyone you allow to type can run commands on your machine.** People with the invite link can only watch until you let them type, but your host link gives full control, so never share it.
+**Anyone you allow to type can run commands on your machine.** People with the invite link wait until you let them in, and can only watch until you let them type, but your host link gives full control, so never share it.
 
 ## What you get
 
 - Live output for everyone in the session, with the last 64 KB replayed to late joiners
+- A waiting room: you let people in, or switch on "Anyone with the link can enter"
 - Host controls, enforced by the relay: choose who can type, answer requests, remove people, turn off chat or cursors, and lock the session
 - See who is typing, and where everyone is pointing. Cursors can be hidden
 - Chat and nicknames

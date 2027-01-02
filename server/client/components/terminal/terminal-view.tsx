@@ -25,7 +25,7 @@ const MIN_FONT_SIZE = 8
 // Long enough to sit out the sidebar's slide, so the shell is resized once and not per frame.
 const RESIZE_SETTLE_MS = 120
 
-export type SessionStatus = "connecting" | "connected" | "invalid" | "ended" | "key-required"
+export type SessionStatus = "ask" | "waiting" | "connecting" | "connected" | "invalid" | "ended" | "key-required"
 
 type TerminalSize = { cols: number; rows: number }
 
@@ -51,6 +51,7 @@ const REFUSALS: Record<string, string> = {
   removed: "You were removed",
   locked: "Session locked",
   session_full: "Session full",
+  declined: "You weren't let in",
 }
 
 export default function TerminalView({ sessionCode, onStatusChange }: Props) {
@@ -63,8 +64,10 @@ export default function TerminalView({ sessionCode, onStatusChange }: Props) {
   const [keys, setKeys] = useState(() => keysFromLocation(sessionCode))
   const [refusal, setRefusal] = useState({ title: "Invalid Session", body: "" })
   const [keyInput, setKeyInput] = useState("")
-  const { identity, readOnly, canStop, canType, managed, isHost, self, controllerId, selfId } = useSessionPresence()
+  const { identity, setNickname, readOnly, canStop, canType, managed, isHost, self, controllerId, selfId } =
+    useSessionPresence()
   const sawAnotherController = useRef(false)
+  const [nameInput, setNameInput] = useState(identity.nickname)
 
   // Control moves down the join queue as viewers leave, so tell whoever inherits it —
   // but only on a real handover, not to the first viewer who had it from the start.
@@ -114,6 +117,9 @@ export default function TerminalView({ sessionCode, onStatusChange }: Props) {
   useEffect(() => {
     onStatusChange?.(status)
   }, [status, onStatusChange])
+
+  // Asks the host to be let in, under whatever name was typed.
+  const knock = useRef<(() => void) | null>(null)
 
   useEffect(() => {
     if (!terminalRef.current) return
@@ -211,6 +217,7 @@ export default function TerminalView({ sessionCode, onStatusChange }: Props) {
 
       // True once the first join succeeds, so a later one is known to be a re-join.
       let hasJoined = false
+      let hasKnocked = false
       let rejoinAttempts = 0
       let rejoinTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -219,8 +226,14 @@ export default function TerminalView({ sessionCode, onStatusChange }: Props) {
           sessionId: sessionCode,
           token: keys.accessKey,
           hostKey: keys.hostKey || undefined,
+          knock: hasKnocked,
           identity: identityRef.current,
         })
+      }
+
+      knock.current = () => {
+        hasKnocked = true
+        join()
       }
 
       // Named so cleanup can remove exactly these listeners. socket.off(event) with no
@@ -261,7 +274,14 @@ export default function TerminalView({ sessionCode, onStatusChange }: Props) {
                   ? "Connected — this session is read-only"
                   : "Connected to terminal session"
             )
-          } else if (hasJoined && reason === "not_found" && rejoinAttempts < REJOIN_ATTEMPTS) {
+          } else if (status === "waiting") {
+            setReconnecting(false)
+            setStatus("waiting")
+          } else if (reason === "approval_required") {
+            // Somebody who was inside is known to want back in: a relay restart forgot them.
+            if (hasJoined) knock.current?.()
+            else setStatus("ask")
+          } else if ((hasJoined || hasKnocked) && reason === "not_found" && rejoinAttempts < REJOIN_ATTEMPTS) {
             rejoinAttempts++
             rejoinTimer = setTimeout(join, REJOIN_DELAY_MS)
           } else if (reason === "key_required") {
@@ -344,6 +364,7 @@ export default function TerminalView({ sessionCode, onStatusChange }: Props) {
 
       cleanup = () => {
         applyCanType.current = null
+        knock.current = null
         resizeObserver.disconnect()
         clearTimeout(resizeTimer)
         container.removeEventListener("scroll", placeCursorLayer)
@@ -373,8 +394,56 @@ export default function TerminalView({ sessionCode, onStatusChange }: Props) {
     setKeys(next)
   }
 
+  const askToJoin = (e: React.FormEvent) => {
+    e.preventDefault()
+    const nickname = nameInput.trim()
+    if (!nickname) return
+
+    // Set here as well, because the state behind it only arrives with the next render.
+    identityRef.current = { ...identityRef.current, nickname }
+    setNickname(nickname)
+    knock.current?.()
+  }
+
   return (
     <div className="relative flex h-screen flex-col bg-background">
+      {/* WAITING ROOM */}
+      {(status === "ask" || status === "waiting") && (
+        <div className="absolute inset-0 z-50 flex items-center justify-center bg-background p-4">
+          {status === "ask" ? (
+            <form onSubmit={askToJoin} className="w-full max-w-md space-y-4 border p-8 text-center">
+              <h1 className="text-3xl font-medium">Ask to join</h1>
+              <p className="text-sm text-muted-foreground">
+                The host lets people in to session {sessionCode}. Use a name they will recognize.
+              </p>
+              <Input
+                autoFocus
+                value={nameInput}
+                onChange={(e) => setNameInput(e.target.value)}
+                onFocus={(e) => e.target.select()}
+                maxLength={24}
+                aria-label="Your name"
+                className="text-center"
+              />
+              <Button type="submit" className="w-full" disabled={!nameInput.trim()}>
+                Ask to join
+              </Button>
+            </form>
+          ) : (
+            <div role="status" className="w-full max-w-md space-y-4 border p-8 text-center">
+              <div className="mx-auto h-8 w-8 animate-spin rounded-full border-2 border-primary border-t-transparent" />
+              <h1 className="text-3xl font-medium">Waiting for the host</h1>
+              <p className="text-sm text-muted-foreground">
+                You&apos;ll join as {identity.nickname} as soon as the host lets you in.
+              </p>
+              <Button variant="outline" className="w-full" onClick={() => router.push("/")}>
+                Cancel
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* ACCESS KEY OVERLAY */}
       {status === "key-required" && (
         <div className="absolute inset-0 z-50 flex items-center justify-center bg-background">

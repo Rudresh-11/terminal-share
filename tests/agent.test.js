@@ -11,6 +11,8 @@ async function sessionWithShell(t, url, args) {
   const viewer = await connect(t, url)
   const joined = await join(viewer, agent.code, agent.key, agent)
   await until(() => viewer.output(), "the shell to start")
+  viewer.emit("host-action", { sessionId: agent.code, action: "policy", name: "open", value: true })
+  await until(() => viewer.last("policy")?.open, "the door to open")
   const type = (data) => viewer.emit("terminal-input", { sessionId: agent.code, data })
   return { agent, viewer, joined, type }
 }

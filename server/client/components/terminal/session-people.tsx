@@ -16,8 +16,19 @@ function statusOf(person: Participant, mayType: boolean, isTyping: boolean) {
   return mayType ? "Can type" : "Watching"
 }
 
+function Avatar({ person }: { person: { nickname: string; color: string } }) {
+  return (
+    <span
+      className="flex size-8 shrink-0 items-center justify-center rounded-full text-sm font-medium text-black"
+      style={{ backgroundColor: person.color }}
+    >
+      {person.nickname[0]?.toUpperCase()}
+    </span>
+  )
+}
+
 export default function SessionPeople() {
-  const { selfId, participants, typingIds, managed, isHost, readOnly, policy, mayType, hostAction } =
+  const { selfId, participants, typingIds, waiting, managed, isHost, readOnly, policy, mayType, hostAction } =
     useSessionPresence()
   // Removing somebody also blocks them, so it takes a second press.
   const [removing, setRemoving] = useState<string | null>(null)
@@ -43,26 +54,85 @@ export default function SessionPeople() {
           <Link2 className="h-4 w-4" />
           Copy invite link
         </Button>
+        {isHost && (
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <label htmlFor="open-door" className="text-sm">
+                Anyone with the link can enter
+              </label>
+              <p id="open-door-hint" className="mt-0.5 text-xs text-muted-foreground">
+                {policy.locked
+                  ? "The session is locked, so nobody new can enter."
+                  : policy.open
+                    ? "People come straight in."
+                    : "People wait until you let them in."}
+              </p>
+            </div>
+            <Switch
+              id="open-door"
+              aria-describedby="open-door-hint"
+              checked={policy.open}
+              onCheckedChange={(value) => hostAction("policy", { name: "open", value })}
+            />
+          </div>
+        )}
         {managed && !isHost && !participants.some((p) => p.host) && (
           <p className="text-xs text-muted-foreground">
-            The host isn&apos;t here in the browser yet, so nobody can answer requests to type.
+            The host isn&apos;t here in the browser yet, so nobody can answer requests.
           </p>
         )}
       </div>
 
       <ScrollArea className="min-h-0 flex-1">
+        {waiting.length > 0 && (
+          <section className="border-b border-border bg-muted/40 px-4 py-3">
+            <div className="flex h-8 items-center justify-between">
+              <h2 className="text-sm font-medium">Waiting to join ({waiting.length})</h2>
+              {waiting.length > 1 && (
+                <Button size="sm" variant="ghost" onClick={() => hostAction("admit-all")}>
+                  Let everyone in
+                </Button>
+              )}
+            </div>
+            <ul aria-label="Waiting to join" className="mt-2 space-y-4">
+              {waiting.map((visitor) => (
+                <li key={visitor.id} className="space-y-2">
+                  <div className="flex items-center gap-3">
+                    <Avatar person={visitor} />
+                    <span className="min-w-0 truncate text-sm">{visitor.nickname}</span>
+                  </div>
+                  <div className="flex gap-2">
+                    <Button
+                      size="sm"
+                      className="flex-1 gap-1.5"
+                      onClick={() => hostAction("admit", { id: visitor.id, value: true })}
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      Let in
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="flex-1 gap-1.5"
+                      onClick={() => hostAction("admit", { id: visitor.id, value: false })}
+                    >
+                      <X className="h-3.5 w-3.5" />
+                      Decline
+                    </Button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
         <ul aria-label="People in this session" className="divide-y divide-border">
           {people.map((person) => {
             const manage = isHost && !person.host
             return (
               <li key={person.id} className="space-y-3 px-4 py-3">
                 <div className="flex items-center gap-3">
-                  <span
-                    className="flex size-8 shrink-0 items-center justify-center rounded-full text-sm font-medium text-black"
-                    style={{ backgroundColor: person.color }}
-                  >
-                    {person.nickname[0]?.toUpperCase()}
-                  </span>
+                  <Avatar person={person} />
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-sm">
                       {person.nickname}
