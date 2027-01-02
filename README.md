@@ -16,7 +16,7 @@ It prints two links. Open the **host link** yourself and keep it private. Send t
 - A waiting room: you let people in, or switch on "Anyone with the link can enter"
 - Host controls, enforced by the relay: choose who can type, answer requests, remove people, turn off chat or cursors, and lock the session
 - See who is typing, and where everyone is pointing. Cursors can be hidden
-- Chat and nicknames
+- Chat and nicknames. Start a message with `!` to share a command with Execute and Copy buttons
 - `--read-only` sharing, where nobody can type, and `--allow-typing`, where everyone can
 - An AI sidebar that writes commands for the host's shell, using your own OpenAI, Anthropic or Google key, or Ollama. Nothing runs until someone presses Execute
 - Sessions that survive a dropped connection: viewers rejoin on their own, and the host has 30 seconds to come back

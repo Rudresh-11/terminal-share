@@ -30,11 +30,11 @@ import AISettings from "./ai-settings"
 import SessionChat from "./session-chat"
 import SessionPeople from "./session-people"
 import SessionSettings from "./session-settings"
+import { useRunCommand } from "@/hooks/use-run-command"
 import { useSessionPresence } from "@/hooks/use-session-presence"
 import { PROVIDERS, useAIConfig, type AIProvider } from "@/hooks/use-ai-config"
 import { generateCommand } from "@/lib/ai-service"
 import { DEFAULT_MODELS, PROVIDER_NAMES, fetchModels, pickModel, type AIModel } from "@/lib/ai-models"
-import { sendTerminalInput } from "@/lib/terminal-input"
 import { toast } from "sonner"
 
 type Props = {
@@ -59,7 +59,8 @@ const TABS = {
 
 export default function AISidebar({ sessionCode }: Props) {
   const { config, setProvider, setModel } = useAIConfig()
-  const { messages: chatMessages, participants, waiting, isHost, canType, readOnly, system } = useSessionPresence()
+  const { messages: chatMessages, participants, waiting, isHost, system } = useSessionPresence()
+  const { runCommand, blocked } = useRunCommand(sessionCode)
   const [tab, setTab] = useState<SidebarTab>("ai")
   const [seenMessages, setSeenMessages] = useState(0)
   const [prompt, setPrompt] = useState("")
@@ -138,28 +139,10 @@ export default function AISidebar({ sessionCode }: Props) {
     settings: 0,
   }
   const TabIcon = TABS[tab].icon
-  const cannotType = readOnly ? "This session is read-only" : "Ask the host to let you type first"
 
   const openTab = (next: SidebarTab) => {
     setTab(next)
     setSeenMessages(chatMessages.length)
-  }
-
-  const executeCommand = (command: string, exec: boolean = true) => {
-    if (!canType) {
-      toast.error(cannotType)
-      return
-    }
-
-    // A carriage return is what the Enter key sends. PowerShell takes "\n" as "continue on
-    // the next line", so the command would sit there unrun.
-    const cmd = command.trim() + (exec ? "\r" : "")
-    if (!sendTerminalInput(sessionCode, cmd)) {
-      toast.error("Not connected right now. Try again once the session reconnects")
-      return
-    }
-
-    toast.success(exec ? "Executing command" : "Pasted in terminal")
   }
 
   return (
@@ -214,7 +197,7 @@ export default function AISidebar({ sessionCode }: Props) {
 
       {tab === "chat" && (
         <SidebarContent className="min-h-0 overflow-hidden">
-          <SessionChat />
+          <SessionChat sessionCode={sessionCode} />
         </SidebarContent>
       )}
 
@@ -272,16 +255,16 @@ export default function AISidebar({ sessionCode }: Props) {
                       {msg.command && (
                         <div className="space-y-2 px-3 py-3">
                           <div className="text-xs text-muted-foreground">Command</div>
-                          <code className="block overflow-x-auto rounded-md bg-black/40 px-2 py-2 font-mono text-xs">
+                          <code className="block overflow-x-auto rounded-md bg-muted px-2 py-2 font-mono text-xs">
                             {msg.command}
                           </code>
                           <div className="flex items-center justify-center gap-2">
                             <Button
                               size="sm"
                               className="flex-1 gap-2"
-                              disabled={!canType}
-                              title={canType ? undefined : cannotType}
-                              onClick={() => executeCommand(msg.command)}
+                              disabled={Boolean(blocked)}
+                              title={blocked}
+                              onClick={() => runCommand(msg.command)}
                             >
                               <Terminal className="max-h-3.5 max-w-3.5" />
                               Execute
@@ -290,9 +273,9 @@ export default function AISidebar({ sessionCode }: Props) {
                               size="sm"
                               variant={"outline"}
                               className="flex-1 gap-2"
-                              disabled={!canType}
-                              title={canType ? undefined : cannotType}
-                              onClick={() => executeCommand(msg.command, false)}
+                              disabled={Boolean(blocked)}
+                              title={blocked}
+                              onClick={() => runCommand(msg.command, false)}
                             >
                               <ArrowUpLeft className="max-h-3.5 max-w-3.5" />
                               Paste

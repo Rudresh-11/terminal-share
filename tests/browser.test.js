@@ -195,6 +195,43 @@ test("a guest asks to type, and the host sees them, allows them and removes them
   assert.deepEqual([...host.errors, ...guest.errors], [])
 })
 
+test("a chat message starting with ! can be executed and copied", async (t) => {
+  const { link, invite } = await share(t)
+  const host = await openPage(t, link)
+  await typed(host)
+  const guest = await openPage(t, invite)
+  await askIn(guest, "Priya")
+  await host.getByRole("button", { name: "Let in" }).click()
+  await typed(guest)
+
+  await guest.getByRole("button", { name: "Chat", exact: true }).click()
+  const say = async (text) => {
+    await guest.getByLabel("Message everyone").fill(text)
+    await guest.keyboard.press("Enter")
+  }
+  await say("it works!")
+  await say("!! nice")
+  // The invisible character would otherwise reach the shell without anybody seeing it.
+  await say(`!${printTwo("sha\u202ered")}`)
+
+  await host.getByRole("button", { name: /^Chat/ }).click()
+  await host.getByText("it works!").waitFor()
+  await host.getByText("!! nice").waitFor()
+  assert.equal(await host.getByRole("button", { name: "Execute" }).count(), 1)
+  assert.equal(await host.locator("code", { hasText: "shared" }).innerText(), printTwo("shared"))
+
+  // Somebody who may not type can still copy.
+  assert.equal(await guest.getByRole("button", { name: "Execute" }).isDisabled(), true)
+  await guest.context().grantPermissions(["clipboard-read", "clipboard-write"])
+  await guest.getByRole("button", { name: "Copy", exact: true }).click()
+  await guest.getByText("Command copied").waitFor()
+  assert.equal(await guest.evaluate(() => navigator.clipboard.readText()), printTwo("shared"))
+
+  await host.getByRole("button", { name: "Execute" }).click()
+  await shows(host, /shared2/)
+  assert.deepEqual([...host.errors, ...guest.errors], [])
+})
+
 const answer = JSON.stringify({ response: "Prints a word.", command: printTwo("executed") })
 const PROVIDERS = {
   OpenAI: {
